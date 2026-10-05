@@ -3,9 +3,9 @@ package httputil
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
+
+	"github.com/tmc/langchaingo/internal/redirecthost"
 )
 
 // credentialHeaders lists the request headers that carry API credentials
@@ -49,25 +49,9 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 func leftHost(req *http.Request, via []*http.Request) bool {
 	initial := via[0].URL
 	for _, r := range via[1:] {
-		if !sameDomain(initial, r.URL) {
+		if !redirecthost.Within(initial, r.URL) {
 			return true
 		}
 	}
-	return !sameDomain(initial, req.URL)
-}
-
-// sameDomain reports whether dest has the same host as initial or is a
-// subdomain of it, ignoring ports, as net/http's shouldCopyHeaderOnRedirect
-// does. Unlike net/http, it compares host names as written, without IDNA
-// conversion; that can only cause headers to be dropped, never kept.
-func sameDomain(initial, dest *url.URL) bool {
-	sub, parent := dest.Hostname(), initial.Hostname()
-	if sub == parent {
-		return true
-	}
-	// An IPv6 address, possibly with a zone, is never a subdomain.
-	if strings.ContainsAny(sub, ":%") {
-		return false
-	}
-	return strings.HasSuffix(sub, "."+parent)
+	return !redirecthost.Within(initial, req.URL)
 }
