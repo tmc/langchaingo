@@ -45,6 +45,10 @@ type buffer struct {
 	key         []byte
 	useAES      bool
 	objptr      objptr
+
+	// objects counts the values read, to enforce maxObjectValues.
+	// Interpret resets it when its operand stack is empty.
+	objects int
 }
 
 // newBuffer returns a new buffer reading from r at the given offset.
@@ -408,7 +412,16 @@ type objdef struct {
 	obj object
 }
 
+// countObject records that a value has been read or pushed on an
+// operand stack.
+func (b *buffer) countObject() {
+	if b.objects++; b.objects > maxObjectValues {
+		b.errorf("malformed PDF: more than %d values in object", maxObjectValues)
+	}
+}
+
 func (b *buffer) readObject() object {
+	b.countObject()
 	tok := b.readToken()
 	if kw, ok := tok.(keyword); ok {
 		switch kw {

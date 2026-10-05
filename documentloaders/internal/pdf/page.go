@@ -349,6 +349,14 @@ Parse:
 	return string(r)
 }
 
+// hasOperands reports whether stk holds the operands for n entries of
+// per operands each. The entry counts in a CMap are declared by the
+// file, and popping an empty stack yields a null Value rather than
+// failing, so an unchecked count would append that many entries.
+func hasOperands(stk *Stack, n, per int) bool {
+	return n <= stk.Len()/per
+}
+
 func readCmap(toUnicode Value) *cmap {
 	n := -1
 	var m cmap
@@ -369,7 +377,7 @@ func readCmap(toUnicode Value) *cmap {
 		case "begincodespacerange":
 			n = int(stk.Pop().Int64())
 		case "endcodespacerange":
-			if n < 0 {
+			if n < 0 || !hasOperands(stk, n, 2) {
 				if DebugOn {
 					println("missing begincodespacerange")
 				}
@@ -394,6 +402,10 @@ func readCmap(toUnicode Value) *cmap {
 			if n < 0 {
 				panic("missing beginbfchar")
 			}
+			if !hasOperands(stk, n, 2) {
+				ok = false
+				return
+			}
 			for i := 0; i < n; i++ {
 				repl, orig := stk.Pop().RawString(), stk.Pop().RawString()
 				m.bfchar = append(m.bfchar, bfchar{orig, repl})
@@ -403,6 +415,10 @@ func readCmap(toUnicode Value) *cmap {
 		case "endbfrange":
 			if n < 0 {
 				panic("missing beginbfrange")
+			}
+			if !hasOperands(stk, n, 3) {
+				ok = false
+				return
 			}
 			for i := 0; i < n; i++ {
 				dst, srcHi, srcLo := stk.Pop(), stk.Pop().RawString(), stk.Pop().RawString()

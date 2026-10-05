@@ -60,6 +60,11 @@ func Interpret(strm Value, do func(stk *Stack, op string)) {
 	var dicts []dict
 Reading:
 	for {
+		// The operands on the stack, counting the elements of
+		// arrays and dictionaries, are bounded by maxObjectValues.
+		if stk.Len() == 0 {
+			b.objects = 0
+		}
 		tok := b.readToken()
 		if tok == io.EOF {
 			break
@@ -71,11 +76,15 @@ Reading:
 			default:
 				for i := len(dicts) - 1; i >= 0; i-- {
 					if v, ok := dicts[i][name(kw)]; ok {
+						b.countObject()
 						stk.Push(Value{nil, objptr{}, v})
 						continue Reading
 					}
 				}
 				do(&stk, string(kw))
+				if stk.Len() > maxObjectValues {
+					panic(fmt.Errorf("malformed PDF: more than %d operands", maxObjectValues))
+				}
 				continue
 			case "dict":
 				stk.Pop()
@@ -85,6 +94,7 @@ Reading:
 				if len(dicts) == 0 {
 					panic("no current dictionary")
 				}
+				b.countObject()
 				stk.Push(Value{nil, objptr{}, dicts[len(dicts)-1]})
 				continue
 			case "begin":

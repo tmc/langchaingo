@@ -96,6 +96,51 @@ type xref struct {
 	offset   int64
 }
 
+// Limits on values read from a PDF file. Each value is chosen by
+// whoever wrote the file, so allocations sized from them must be
+// bounded. Running out of memory is a fatal error that recover cannot
+// catch.
+const (
+	// maxObjectNumber bounds object numbers, and so the size of the
+	// cross-reference table. It is the limit on indirect objects in
+	// ISO 32000-1, Annex C.
+	maxObjectNumber = 1<<23 - 1
+
+	// maxXrefPrealloc bounds how many cross-reference entries are
+	// allocated from a declared /Size before any are read. The table
+	// still grows to hold the entries the file has.
+	maxXrefPrealloc = 1 << 16
+
+	// maxXrefFieldWidth bounds an entry of an xref stream's /W array,
+	// a field width in bytes that decodeInt accumulates into an int.
+	maxXrefFieldWidth = 8
+
+	// maxPredictorColumns bounds a FlateDecode predictor's /Columns,
+	// which sizes its row buffers.
+	maxPredictorColumns = 1 << 20
+
+	// maxStreamLength bounds the decoded length of a stream, since a
+	// filter such as FlateDecode can expand its input by a large
+	// factor. An xref stream for maxObjectNumber objects with the
+	// widest /W entries is smaller.
+	maxStreamLength = 256 << 20
+
+	// maxObjectValues bounds the values the parser holds at once: the
+	// values in one object, counting the elements of nested arrays and
+	// dictionaries, or the operands on Interpret's stack.
+	maxObjectValues = 1 << 18
+)
+
+// checkObjectRange returns an error unless start and n describe a
+// range of valid object numbers. An xref /Size is the range starting
+// at 0, one more than the highest object number.
+func checkObjectRange(start, n int64) error {
+	if start < 0 || start > maxObjectNumber || n < 0 || n > maxObjectNumber+1-start {
+		return fmt.Errorf("objects [%d, %d+%d) out of range [0, %d]", start, start, n, maxObjectNumber)
+	}
+	return nil
+}
+
 func (r *Reader) errorf(format string, args ...interface{}) {
 	panic(fmt.Errorf(format, args...))
 }
@@ -125,7 +170,14 @@ func NewReader(f io.ReaderAt, size int64) (*Reader, error) {
 // If the PDF is encrypted, NewReaderEncrypted calls pw repeatedly to obtain passwords
 // to try. If pw returns the empty string, NewReaderEncrypted stops trying to decrypt
 // the file and returns an error.
-func NewReaderEncrypted(f io.ReaderAt, size int64, pw func() string) (*Reader, error) {
+func NewReaderEncrypted(f io.ReaderAt, size int64, pw func() string) (_ *Reader, err error) {
+	// The parser reports malformed input by panicking.
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("malformed PDF: %v", e)
+		}
+	}()
+
 	buf := make([]byte, 10)
 	f.ReadAt(buf, 0)
 	if !bytes.HasPrefix(buf, []byte("%PDF-1.")) || buf[7] < '0' || buf[7] > '7' || buf[8] != '\r' && buf[8] != '\n' {
@@ -225,7 +277,10 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	if !ok {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref stream missing Size")
 	}
-	table := make([]xref, size)
+	if err := checkObjectRange(0, size); err != nil {
+		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref stream Size: %v", err)
+	}
+	table := make([]xref, min(size, maxXrefPrealloc))
 
 	table, err := readXrefStreamData(r, strm, table, size)
 	if err != nil {
@@ -256,6 +311,9 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream does not have type XRef")
 		}
 		psize := prev.Key("Size").Int64()
+		if psize < 0 {
+			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: negative xref prev stream Size %d", psize)
+		}
 		if psize > size {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream larger than last stream")
 		}
@@ -283,7 +341,7 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 	var w []int
 	for _, x := range ww {
 		i, ok := x.(int64)
-		if !ok || int64(int(i)) != i {
+		if !ok || i < 0 || i > maxXrefFieldWidth {
 			return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
 		}
 		w = append(w, int(i))
@@ -297,6 +355,11 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 	for _, wid := range w {
 		wtotal += wid
 	}
+	// An entry must take space in the stream, or Index alone could
+	// size the table.
+	if wtotal == 0 {
+		return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+	}
 	buf := make([]byte, wtotal)
 	data := v.Reader()
 	for len(index) > 0 {
@@ -306,6 +369,9 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 			return nil, fmt.Errorf("malformed Index pair %v %v %T %T", objfmt(index[0]), objfmt(index[1]), index[0], index[1])
 		}
 		index = index[2:]
+		if checkObjectRange(start, n) != nil {
+			return nil, fmt.Errorf("invalid Index pair %d %d", start, n)
+		}
 		for i := 0; i < int(n); i++ {
 			_, err := io.ReadFull(data, buf)
 			if err != nil {
@@ -320,6 +386,9 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 			x := int(start) + i
 			for cap(table) <= x {
 				table = append(table[:cap(table)], xref{})
+			}
+			if len(table) <= x {
+				table = table[:x+1]
 			}
 			if table[x].ptr != (objptr{}) {
 				continue
@@ -388,6 +457,9 @@ func readXrefTable(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	if !ok {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: trailer missing /Size entry")
 	}
+	if size < 0 {
+		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: negative trailer /Size %d", size)
+	}
 
 	if size < int64(len(table)) {
 		table = table[:size]
@@ -406,6 +478,9 @@ func readXrefTableData(b *buffer, table []xref) ([]xref, error) {
 		n, ok2 := b.readToken().(int64)
 		if !ok1 || !ok2 {
 			return nil, fmt.Errorf("malformed xref table")
+		}
+		if checkObjectRange(start, n) != nil {
+			return nil, fmt.Errorf("malformed xref table: invalid subsection %d %d", start, n)
 		}
 		for i := 0; i < int(n); i++ {
 			off, ok1 := b.readToken().(int64)
@@ -800,8 +875,14 @@ func (v Value) Reader() io.ReadCloser {
 	if !ok {
 		return &errorReadCloser{fmt.Errorf("stream not present")}
 	}
+	n := v.Key("Length").Int64()
+	if n < 0 {
+		return &errorReadCloser{fmt.Errorf("malformed PDF: negative stream Length %d", n)}
+	}
+	// The stream cannot extend past the end of the file.
+	n = min(n, v.r.end-x.offset)
 	var rd io.Reader
-	rd = io.NewSectionReader(v.r.f, x.offset, v.Key("Length").Int64())
+	rd = io.NewSectionReader(v.r.f, x.offset, n)
 	if v.r.key != nil {
 		rd = decryptStream(v.r.key, v.r.useAES, x.ptr, rd)
 	}
@@ -819,8 +900,33 @@ func (v Value) Reader() io.ReadCloser {
 			rd = applyFilter(rd, filter.Index(i).Name(), param.Index(i))
 		}
 	}
+	rd = &streamLimitReader{r: rd, n: maxStreamLength}
 
 	return ioutil.NopCloser(rd)
+}
+
+// A streamLimitReader reads from r and fails once more than n bytes
+// have been read. Truncating instead would hide the error.
+type streamLimitReader struct {
+	r io.Reader
+	n int64
+}
+
+func (l *streamLimitReader) Read(p []byte) (int, error) {
+	if l.n <= 0 {
+		// Report the end of the stream if it ends exactly at the limit.
+		var b [1]byte
+		if n, err := l.r.Read(b[:]); n == 0 {
+			return 0, err
+		}
+		return 0, fmt.Errorf("malformed PDF: stream longer than %d bytes", maxStreamLength)
+	}
+	if int64(len(p)) > l.n {
+		p = p[:l.n]
+	}
+	n, err := l.r.Read(p)
+	l.n -= int64(n)
+	return n, err
 }
 
 func applyFilter(rd io.Reader, name string, param Value) io.Reader {
@@ -837,6 +943,9 @@ func applyFilter(rd io.Reader, name string, param Value) io.Reader {
 			return zr
 		}
 		columns := param.Key("Columns").Int64()
+		if columns < 0 || columns > maxPredictorColumns {
+			panic(fmt.Errorf("malformed PDF: invalid FlateDecode Columns %d", columns))
+		}
 		switch pred.Int64() {
 		default:
 			if DebugOn {
