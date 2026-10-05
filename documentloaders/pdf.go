@@ -2,6 +2,7 @@ package documentloaders
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/tmc/langchaingo/documentloaders/internal/pdf"
@@ -51,9 +52,15 @@ func (p *PDF) getPassword() string {
 
 // Load reads from the io.Reader for the PDF data and returns the documents with the data and with
 // metadata attached of the page number and total number of pages of the PDF.
-func (p PDF) Load(_ context.Context) ([]schema.Document, error) {
+func (p PDF) Load(ctx context.Context) (_ []schema.Document, err error) {
+	// The PDF parser reports malformed input by panicking.
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("malformed PDF: %v", e)
+		}
+	}()
+
 	var reader *pdf.Reader
-	var err error
 
 	if p.password != "" {
 		reader, err = pdf.NewReaderEncrypted(p.r, p.s, p.getPassword)
@@ -74,7 +81,15 @@ func (p PDF) Load(_ context.Context) ([]schema.Document, error) {
 	// fonts to be used when getting plain text from pages
 	fonts := make(map[string]*pdf.Font)
 	for i := 1; i < numPages+1; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p := reader.Page(i)
+		// The page count is declared by the file, so it may name
+		// pages that are not there.
+		if p.V.IsNull() {
+			return nil, fmt.Errorf("malformed PDF: page %d of %d not found", i, numPages)
+		}
 		// add fonts to map
 		for _, name := range p.Fonts() {
 			// only add the font if we don't already have it

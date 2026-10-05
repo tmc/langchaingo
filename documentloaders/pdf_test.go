@@ -1,13 +1,17 @@
 package documentloaders
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/documentloaders/internal/pdf"
+	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/textsplitter"
 )
 
@@ -139,4 +143,106 @@ func TestPDFTextSplit(t *testing.T) {
 			assert.Equal(t, expectedResults[r].metadata, docs[r].Metadata)
 		}
 	})
+}
+
+// pdfWithObjects returns a PDF holding objs as objects 1, 2, and so on,
+// with a cross-reference table and the given trailer dictionary entries.
+func pdfWithObjects(objs []string, trailer string) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	offsets := make([]int, len(objs))
+	for i, body := range objs {
+		offsets[i] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer\n<</Size %d%s>>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, trailer, xref)
+	return b.Bytes()
+}
+
+func TestPDFLoadMalformed(t *testing.T) {
+	tests := []struct {
+		name    string
+		pdf     []byte
+		wantErr string
+	}{
+		{
+			// An unchecked xref stream /Size made the parser
+			// allocate without bound, a fatal error.
+			name: "xref stream Size",
+			pdf: []byte("%PDF-1.7\n1 0 obj\n<</Type/XRef/Size 4000000000000/W[1 1 1]/Length 0>>\n" +
+				"stream\n\nendstream\nendobj\nstartxref\n9\n%%EOF\n"),
+			wantErr: "xref stream Size",
+		},
+		{
+			name: "page count",
+			pdf: pdfWithObjects([]string{
+				"<</Type/Catalog/Pages 2 0 R>>",
+				"<</Type/Pages/Count 1099511627776/Kids[]>>",
+			}, "/Root 1 0 R"),
+			wantErr: "page 1 of 1099511627776 not found",
+		},
+		{
+			// Page used to scan the Kids again, returning the same
+			// page for each page number past the end.
+			name: "page count larger than Kids",
+			pdf: pdfWithObjects([]string{
+				"<</Type/Catalog/Pages 2 0 R>>",
+				"<</Type/Pages/Count 3/Kids[3 0 R]>>",
+				"<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+				"<</Length 13>>\nstream\nBT (hi) Tj ET\nendstream",
+			}, "/Root 1 0 R"),
+			wantErr: "page 2 of 3 not found",
+		},
+		{
+			name: "page tree cycle",
+			pdf: pdfWithObjects([]string{
+				"<</Type/Catalog/Pages 2 0 R>>",
+				"<</Type/Pages/Count 1/Kids[2 0 R]>>",
+			}, "/Root 1 0 R"),
+			wantErr: "page 1 of 1 not found",
+		},
+		{
+			// The parser panics on finding object 9 where the xref
+			// table says object 2 is.
+			name: "object not where xref says",
+			pdf: bytes.Replace(pdfWithObjects([]string{
+				"<</Type/Catalog/Pages 2 0 R>>",
+				"<</Type/Pages/Count 1/Kids[]>>",
+			}, "/Root 1 0 R"), []byte("2 0 obj"), []byte("9 0 obj"), 1),
+			wantErr: "malformed PDF: loading {2 0}: found {9 0}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var docs []schema.Document
+			var err error
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			docs, err = NewPDF(bytes.NewReader(tt.pdf), int64(len(tt.pdf))).Load(context.Background())
+			runtime.ReadMemStats(&after)
+			if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
+				t.Errorf("Load allocated %d bytes, want at most %d", n, 64<<20)
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Empty(t, docs)
+		})
+	}
+}
+
+func TestPDFLoadCanceled(t *testing.T) {
+	f, err := os.Open("./testdata/sample.pdf")
+	require.NoError(t, err)
+	defer f.Close()
+	finfo, err := f.Stat()
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	docs, err := NewPDF(f, finfo.Size()).Load(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, docs)
 }

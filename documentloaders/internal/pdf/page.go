@@ -59,6 +59,8 @@ Search:
 				num--
 			}
 		}
+		// The page is not among the Kids, whatever Count says.
+		return Page{}
 	}
 	return Page{}
 }
