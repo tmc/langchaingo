@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/tmc/langchaingo/documentloaders/internal/pdf"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/textsplitter"
 )

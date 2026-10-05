@@ -5,9 +5,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ledongthuc/pdf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/documentloaders/internal/pdf"
 	"github.com/tmc/langchaingo/textsplitter"
 )
 
