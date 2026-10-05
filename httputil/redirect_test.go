@@ -1,0 +1,130 @@
+package httputil
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCheckRedirect(t *testing.T) {
+	tests := []struct {
+		name string
+		urls []string // initial request, then each redirect
+		want bool     // credential headers kept on the last request
+	}{
+		{"same host", []string{"https://api.example.com/a", "https://api.example.com/b"}, true},
+		{"other port", []string{"https://api.example.com/a", "https://api.example.com:8443/b"}, true},
+		{"subdomain", []string{"https://example.com/a", "https://eu.example.com/b"}, true},
+		{"nested subdomain", []string{"https://example.com/a", "https://a.b.example.com/b"}, true},
+		{"parent domain", []string{"https://eu.example.com/a", "https://example.com/b"}, false},
+		{"other host", []string{"https://api.example.com/a", "https://evil.test/b"}, false},
+		{"suffix not subdomain", []string{"https://example.com/a", "https://evilexample.com/b"}, false},
+		{"case differs", []string{"https://example.com/a", "https://EXAMPLE.com/b"}, false},
+		{"ip", []string{"http://127.0.0.1:1/a", "http://127.0.0.1:2/b"}, true},
+		{"ip to name", []string{"http://127.0.0.1/a", "http://localhost/b"}, false},
+		{"ipv6", []string{"http://[::1]/a", "http://[::1]:8080/b"}, true},
+		{"ipv6 zone", []string{"http://example.com/a", "http://[fe80::1%25.example.com]/b"}, false},
+		{"away and back", []string{"https://example.com/a", "https://evil.test/b", "https://example.com/c"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var via []*http.Request
+			for _, u := range tt.urls[:len(tt.urls)-1] {
+				via = append(via, httptest.NewRequest(http.MethodGet, u, nil))
+			}
+			req := httptest.NewRequest(http.MethodGet, tt.urls[len(tt.urls)-1], nil)
+			req.Header.Set("Api-Key", "k1")
+			req.Header.Set("X-Api-Key", "k2")
+			req.Header.Set("X-Goog-Api-Key", "k3")
+			req.Header["x-api-key"] = []string{"k4"} // not canonical
+			req.Header.Set("Accept", "application/json")
+
+			if err := CheckRedirect(req, via); err != nil {
+				t.Fatalf("CheckRedirect: %v", err)
+			}
+			for _, k := range []string{"Api-Key", "X-Api-Key", "X-Goog-Api-Key", "x-api-key"} {
+				if _, ok := req.Header[k]; ok != tt.want {
+					t.Errorf("header %s present = %v, want %v", k, ok, tt.want)
+				}
+			}
+			if req.Header.Get("Accept") == "" {
+				t.Errorf("Accept header dropped")
+			}
+		})
+	}
+}
+
+func TestCheckRedirectLimit(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+	via := make([]*http.Request, 10)
+	for i := range via {
+		via[i] = req
+	}
+	if err := CheckRedirect(req, via[:9]); err != nil {
+		t.Errorf("CheckRedirect after 9 redirects: %v", err)
+	}
+	if err := CheckRedirect(req, via); err == nil {
+		t.Errorf("CheckRedirect after 10 redirects: no error")
+	}
+}
+
+// TestDefaultClientRedirect checks the headers that arrive at the server
+// after a redirect that stays on the same host and one that moves from
+// 127.0.0.1 to localhost.
+func TestDefaultClientRedirect(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{"DefaultClient", DefaultClient},
+		{"LoggingClient", LoggingClient},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, tt := range []struct {
+				name     string
+				sameHost bool
+			}{
+				{"same host", true},
+				{"cross host", false},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					var got http.Header
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/start" {
+							u := *r.URL
+							u.Scheme, u.Host, u.Path = "http", r.Host, "/end"
+							if !tt.sameHost {
+								u.Host = "localhost:" + strings.Split(r.Host, ":")[1]
+							}
+							http.Redirect(w, r, u.String(), http.StatusFound)
+							return
+						}
+						got = r.Header.Clone()
+					}))
+					defer srv.Close()
+
+					req, err := http.NewRequest(http.MethodGet, srv.URL+"/start", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Api-Key", "secret")
+					req.Header.Set("Authorization", "Bearer secret")
+					resp, err := c.client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body.Close()
+					if got == nil {
+						t.Fatal("redirect not followed")
+					}
+					for _, k := range []string{"Api-Key", "Authorization"} {
+						if kept := got.Get(k) != ""; kept != tt.sameHost {
+							t.Errorf("%s kept = %v, want %v", k, kept, tt.sameHost)
+						}
+					}
+				})
+			}
+		})
+	}
+}

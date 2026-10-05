@@ -26,6 +26,7 @@ var LoggingClient = &http.Client{ //nolint:gochecknoglobals
 	Transport: &Transport{
 		Transport: &LoggingTransport{},
 	},
+	CheckRedirect: CheckRedirect,
 }
 
 // JSONDebugClient is an [http.Client] designed for debugging JSON APIs and Server-Sent Events.
@@ -45,6 +46,7 @@ var JSONDebugClient = &http.Client{ //nolint:gochecknoglobals
 	Transport: &Transport{
 		Transport: &jsonDebugTransport{},
 	},
+	CheckRedirect: CheckRedirect,
 }
 
 // DebugHTTPClient is a deprecated alias for [LoggingClient].

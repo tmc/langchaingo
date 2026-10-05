@@ -17,8 +17,10 @@ var (
 	// It uses [DefaultTransport] to automatically include proper User-Agent
 	// headers in all requests. This client is recommended for all LangChainGo
 	// HTTP operations unless custom transport behavior is required.
+	// It follows redirects using [CheckRedirect].
 	DefaultClient = &http.Client{
-		Transport: DefaultTransport,
+		Transport:     DefaultTransport,
+		CheckRedirect: CheckRedirect,
 	}
 )
 
