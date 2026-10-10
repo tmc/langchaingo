@@ -49,6 +49,10 @@ type buffer struct {
 	// objects counts the values read, to enforce maxObjectValues.
 	// Interpret resets it when its operand stack is empty.
 	objects int
+
+	// depth is the nesting of the object being read.
+	// See maxObjectNesting.
+	depth int
 }
 
 // newBuffer returns a new buffer reading from r at the given offset.
@@ -193,11 +197,19 @@ func (b *buffer) readHexString() token {
 		if c == '>' {
 			break
 		}
+		// At the end of input readByte returns '\n', so an
+		// unterminated string would otherwise loop forever.
+		if b.eof {
+			break
+		}
 		if isSpace(c) {
 			goto Loop
 		}
 	Loop2:
 		c2 := b.readByte()
+		if b.eof {
+			break
+		}
 		if isSpace(c2) {
 			goto Loop2
 		}
@@ -420,6 +432,14 @@ func (b *buffer) countObject() {
 	}
 }
 
+// nest records entry into a nested object. The caller decrements
+// b.depth on leaving it.
+func (b *buffer) nest() {
+	if b.depth++; b.depth > maxObjectNesting {
+		b.errorf("malformed PDF: objects nested too deeply")
+	}
+}
+
 func (b *buffer) readObject() object {
 	b.countObject()
 	tok := b.readToken()
@@ -428,9 +448,15 @@ func (b *buffer) readObject() object {
 		case "null":
 			return nil
 		case "<<":
-			return b.readDict()
+			b.nest()
+			x := b.readDict()
+			b.depth--
+			return x
 		case "[":
-			return b.readArray()
+			b.nest()
+			x := b.readArray()
+			b.depth--
+			return x
 		}
 		b.errorf("unexpected keyword %q parsing object", kw)
 		return nil
@@ -454,7 +480,9 @@ func (b *buffer) readObject() object {
 			case keyword("obj"):
 				old := b.objptr
 				b.objptr = objptr{uint32(t1), uint16(t2)}
+				b.nest()
 				obj := b.readObject()
+				b.depth--
 				if _, ok := obj.(stream); !ok {
 					tok4 := b.readToken()
 					if tok4 != keyword("endobj") {

@@ -73,6 +73,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"sync/atomic"
 )
 
 // DebugOn is responsible for logging messages into stdout. If problems arise during reading, set it true.
@@ -87,6 +88,11 @@ type Reader struct {
 	trailerptr objptr
 	key        []byte
 	useAES     bool
+
+	// depth counts the calls to resolve in progress, which recurse
+	// through object streams. See maxResolveDepth. Goroutines reading
+	// the same Reader share the count.
+	depth atomic.Int32
 }
 
 type xref struct {
@@ -97,9 +103,9 @@ type xref struct {
 }
 
 // Limits on values read from a PDF file. Each value is chosen by
-// whoever wrote the file, so allocations sized from them must be
-// bounded. Running out of memory is a fatal error that recover cannot
-// catch.
+// whoever wrote the file, so allocations and recursion driven by them
+// must be bounded. Running out of memory or stack is a fatal error that
+// recover cannot catch.
 const (
 	// maxObjectNumber bounds object numbers, and so the size of the
 	// cross-reference table. It is the limit on indirect objects in
@@ -129,6 +135,20 @@ const (
 	// values in one object, counting the elements of nested arrays and
 	// dictionaries, or the operands on Interpret's stack.
 	maxObjectValues = 1 << 18
+
+	// maxResolveDepth bounds the nesting of resolve, which recurses
+	// when an object is stored in an object stream. The references
+	// that lead there can form a cycle.
+	maxResolveDepth = 64
+
+	// maxObjStmExtends bounds the /Extends chain of an object stream,
+	// which can also form a cycle.
+	maxObjStmExtends = 64
+
+	// maxObjectNesting bounds how deeply arrays, dictionaries and
+	// indirect object definitions nest, since the parser recurses
+	// into each one.
+	maxObjectNesting = 256
 )
 
 // checkObjectRange returns an error unless start and n describe a
@@ -287,11 +307,16 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: %v", err)
 	}
 
+	seen := map[int64]bool{}
 	for prevoff := strm.hdr["Prev"]; prevoff != nil; {
 		off, ok := prevoff.(int64)
 		if !ok {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref Prev is not integer: %v", prevoff)
 		}
+		if seen[off] {
+			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref Prev loop at offset %d", off)
+		}
+		seen[off] = true
 		b := newBuffer(io.NewSectionReader(r.f, off, r.end-off), off)
 		obj1 := b.readObject()
 		obj, ok := obj1.(objdef)
@@ -431,11 +456,16 @@ func readXrefTable(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref table not followed by trailer dictionary")
 	}
 
+	seen := map[int64]bool{}
 	for prevoff := trailer["Prev"]; prevoff != nil; {
 		off, ok := prevoff.(int64)
 		if !ok {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref Prev is not integer: %v", prevoff)
 		}
+		if seen[off] {
+			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref Prev loop at offset %d", off)
+		}
+		seen[off] = true
 		b := newBuffer(io.NewSectionReader(r.f, off, r.end-off), off)
 		tok := b.readToken()
 		if tok != keyword("xref") {
@@ -795,11 +825,20 @@ func (r *Reader) resolve(parent objptr, x interface{}) Value {
 		if xref.ptr != ptr || !xref.inStream && xref.offset == 0 {
 			return Value{}
 		}
+		if r.depth.Add(1) > maxResolveDepth {
+			r.depth.Add(-1)
+			panic(fmt.Errorf("loading %v: object references nested too deeply", ptr))
+		}
+		defer r.depth.Add(-1)
 		var obj object
 		if xref.inStream {
 			strm := r.resolve(parent, xref.stream)
+			extends := 0
 		Search:
 			for {
+				if extends++; extends > maxObjStmExtends {
+					panic(fmt.Errorf("loading %v: object stream Extends chain too long", ptr))
+				}
 				if strm.Kind() != Stream {
 					panic("not a stream")
 				}
@@ -814,8 +853,13 @@ func (r *Reader) resolve(parent objptr, x interface{}) Value {
 				b := newBuffer(strm.Reader(), 0)
 				b.allowEOF = true
 				for i := 0; i < n; i++ {
-					id, _ := b.readToken().(int64)
-					off, _ := b.readToken().(int64)
+					id, ok1 := b.readToken().(int64)
+					off, ok2 := b.readToken().(int64)
+					// N is declared, not measured; stop at the end of the
+					// pairs actually present.
+					if !ok1 || !ok2 {
+						break
+					}
 					if uint32(id) == ptr.id {
 						b.seekForward(first + off)
 						x = b.readObject()

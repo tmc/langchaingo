@@ -13,6 +13,10 @@ import (
 	"strings"
 )
 
+// maxPageTreeDepth bounds walks up and down the page tree, whose
+// Kids and Parent references can form a cycle.
+const maxPageTreeDepth = 1024
+
 // A Page represent a single page in a PDF file.
 // The methods interpret a Page dictionary stored in V.
 type Page struct {
@@ -25,8 +29,13 @@ type Page struct {
 func (r *Reader) Page(num int) Page {
 	num-- // now 0-indexed
 	page := r.Trailer().Key("Root").Key("Pages")
+	depth := 0
 Search:
 	for page.Key("Type").Name() == "Pages" {
+		// Kids can refer back up the tree.
+		if depth++; depth > maxPageTreeDepth {
+			return Page{}
+		}
 		count := int(page.Key("Count").Int64())
 		if count < num {
 			return Page{}
@@ -82,10 +91,13 @@ func (r *Reader) GetPlainText() (reader io.Reader, err error) {
 }
 
 func (p Page) findInherited(key string) Value {
-	for v := p.V; !v.IsNull(); v = v.Key("Parent") {
+	v := p.V
+	// Parent can refer back down the tree.
+	for depth := 0; !v.IsNull() && depth < maxPageTreeDepth; depth++ {
 		if r := v.Key(key); !r.IsNull() {
 			return r
 		}
+		v = v.Key("Parent")
 	}
 	return Value{}
 }
