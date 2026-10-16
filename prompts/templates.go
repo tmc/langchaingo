@@ -78,7 +78,7 @@ var defaultFormatterMapping = map[TemplateFormat]interpolator{ //nolint:gocheckn
 func interpolateGoTemplate(tmpl string, values map[string]any) (string, error) {
 	parsedTmpl, err := template.New("template").
 		Option("missingkey=error").
-		Funcs(sprig.TxtFuncMap()).
+		Funcs(safeTxtFuncMap()).
 		Parse(tmpl)
 	if err != nil {
 		return "", fmt.Errorf("template parse failure: %w", err)
@@ -89,6 +89,17 @@ func interpolateGoTemplate(tmpl string, values map[string]any) (string, error) {
 		return "", fmt.Errorf("template execution failure: %w", err)
 	}
 	return sb.String(), nil
+}
+
+// safeTxtFuncMap returns sprig's text function map without the functions that
+// read process state or reach the network, so templates cannot exfiltrate
+// environment variables (API keys) or trigger DNS lookups.
+func safeTxtFuncMap() template.FuncMap {
+	fm := sprig.TxtFuncMap()
+	for _, name := range []string{"env", "expandenv", "getHostByName"} {
+		delete(fm, name)
+	}
+	return fm
 }
 
 func newInvalidTemplateError(gotTemplateFormat TemplateFormat) error {
