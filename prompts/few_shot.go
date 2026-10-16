@@ -142,12 +142,23 @@ func (p *FewShotPrompt) Format(values map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("formatting examples: %w", errors.Join(errs...))
 	}
 
-	template := p.AssemblePieces(exampleStrings)
-	result, err := defaultFormatterMapping[p.TemplateFormat](template, resolvedValues)
-	if err != nil {
-		return "", fmt.Errorf("rendering template: %w", err)
+	// Render prefix and suffix as templates, but never re-parse the already
+	// rendered examples: their content is data and may be attacker-controlled.
+	render := defaultFormatterMapping[p.TemplateFormat]
+	prefix, suffix := p.Prefix, p.Suffix
+	if prefix != "" {
+		if prefix, err = render(prefix, resolvedValues); err != nil {
+			return "", fmt.Errorf("rendering prefix: %w", err)
+		}
 	}
-	return result, nil
+	if suffix != "" {
+		if suffix, err = render(suffix, resolvedValues); err != nil {
+			return "", fmt.Errorf("rendering suffix: %w", err)
+		}
+	}
+	rendered := *p
+	rendered.Prefix, rendered.Suffix = prefix, suffix
+	return rendered.AssemblePieces(exampleStrings), nil
 }
 
 // AssemblePieces assembles the pieces of the few-shot prompt.
