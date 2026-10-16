@@ -151,3 +151,129 @@ func checkError(t *testing.T, err error, expected string) bool {
 	}
 	return false
 }
+
+// staticExampleSelector returns a fixed set of examples, standing in for a
+// selector backed by data the application does not control.
+type staticExampleSelector struct {
+	examples []map[string]string
+}
+
+func (s staticExampleSelector) AddExample(map[string]string) string {
+	return ""
+}
+
+func (s staticExampleSelector) SelectExamples(map[string]string) []map[string]string {
+	return s.examples
+}
+
+// TestFewShotPrompt_FormatDoesNotRenderExampleData checks that example values
+// are treated as data: once an example has been formatted, its output must not
+// be parsed as a template again.
+//
+//nolint:funlen // TestFewShotPrompt_FormatDoesNotRenderExampleData is a table of cases.
+func TestFewShotPrompt_FormatDoesNotRenderExampleData(t *testing.T) {
+	t.Parallel()
+
+	goExamplePrompt := NewPromptTemplate("Q: {{.question}}", []string{"question"})
+	jinja2ExamplePrompt := PromptTemplate{
+		Template:       "Q: {{ question }}",
+		InputVariables: []string{"question"},
+		TemplateFormat: TemplateFormatJinja2,
+	}
+	fstringExamplePrompt := PromptTemplate{
+		Template:       "Q: {question}",
+		InputVariables: []string{"question"},
+		TemplateFormat: TemplateFormatFString,
+	}
+
+	testCases := []struct {
+		name           string
+		examplePrompt  PromptTemplate
+		examples       []map[string]string
+		selector       ExampleSelector
+		prefix         string
+		suffix         string
+		input          map[string]any
+		templateFormat TemplateFormat
+		expected       string
+	}{
+		{
+			name:           "go template sprig env call stays literal",
+			examplePrompt:  goExamplePrompt,
+			examples:       []map[string]string{{"question": `{{ env "PATH" }}`}},
+			prefix:         "Examples:",
+			suffix:         "Now: {{.input}}",
+			input:          map[string]any{"input": "x"},
+			templateFormat: TemplateFormatGoTemplate,
+			expected:       "Examples:\nQ: {{ env \"PATH\" }}\nNow: x",
+		},
+		{
+			name:           "go template input variable reference stays literal",
+			examplePrompt:  goExamplePrompt,
+			examples:       []map[string]string{{"question": "{{.topic}}"}},
+			prefix:         "About {{.topic}}:",
+			suffix:         "",
+			input:          map[string]any{"topic": "animals"},
+			templateFormat: TemplateFormatGoTemplate,
+			expected:       "About animals:\nQ: {{.topic}}",
+		},
+		{
+			name:           "go template unbalanced delimiters do not fail rendering",
+			examplePrompt:  goExamplePrompt,
+			examples:       []map[string]string{{"question": "what does {{ do?"}},
+			prefix:         "",
+			suffix:         "Now: {{.input}}",
+			input:          map[string]any{"input": "x"},
+			templateFormat: TemplateFormatGoTemplate,
+			expected:       "Q: what does {{ do?\nNow: x",
+		},
+		{
+			name:           "go template examples from selector stay literal",
+			examplePrompt:  goExamplePrompt,
+			selector:       staticExampleSelector{examples: []map[string]string{{"question": `{{ env "PATH" }}`}}},
+			prefix:         "Examples:",
+			suffix:         "Now: {{.input}}",
+			input:          map[string]any{"input": "x"},
+			templateFormat: TemplateFormatGoTemplate,
+			expected:       "Examples:\nQ: {{ env \"PATH\" }}\nNow: x",
+		},
+		{
+			name:           "jinja2 expression stays literal",
+			examplePrompt:  jinja2ExamplePrompt,
+			examples:       []map[string]string{{"question": "{{ 7*7 }}"}},
+			prefix:         "Examples:",
+			suffix:         "Now: {{ input }}",
+			input:          map[string]any{"input": "x"},
+			templateFormat: TemplateFormatJinja2,
+			expected:       "Examples:\nQ: {{ 7*7 }}\nNow: x",
+		},
+		{
+			name:           "fstring placeholder stays literal",
+			examplePrompt:  fstringExamplePrompt,
+			examples:       []map[string]string{{"question": "{input}"}},
+			prefix:         "Examples:",
+			suffix:         "Now: {input}",
+			input:          map[string]any{"input": "x"},
+			templateFormat: TemplateFormatFString,
+			expected:       "Examples:\nQ: {input}\nNow: x",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := NewFewShotPrompt(tc.examplePrompt, tc.examples, tc.selector, tc.prefix, tc.suffix,
+				getMapKeys(tc.input), nil, "\n", tc.templateFormat, true)
+			if err != nil {
+				t.Fatalf("NewFewShotPrompt: %v", err)
+			}
+			got, err := p.Format(tc.input)
+			if err != nil {
+				t.Fatalf("Format: %v", err)
+			}
+			if diff := cmp.Diff(tc.expected, got); diff != "" {
+				t.Errorf("unexpected prompt output (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
