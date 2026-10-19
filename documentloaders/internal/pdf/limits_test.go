@@ -80,8 +80,8 @@ func TestNewReaderLimits(t *testing.T) {
 			wantErr: "xref stream Size",
 		},
 		{
-			// The declared Size is valid, but the table is only
-			// allocated for the entries the stream really has.
+			// The declared Size is valid, but the table only holds
+			// the entries the stream really has.
 			name:    "xref stream Size at limit",
 			pdf:     xrefStreamPDF(fmt.Sprintf("/Type/XRef/Size %d/W[1 1 1]", maxObjectNumber+1), nil),
 			wantErr: "error reading xref stream",
@@ -123,9 +123,25 @@ func TestNewReaderLimits(t *testing.T) {
 			wantErr: "invalid Index pair",
 		},
 		{
-			// An entry past the declared Size grows the table.
+			// An entry past the declared Size is added to the table.
 			name: "Index entry beyond Size",
 			pdf:  xrefStreamPDF("/Type/XRef/Size 1/Index[100000 1]/W[1 1 1]", []byte{1, 0, 0}),
+		},
+		{
+			// The table holds the entries a file has, however
+			// high their object numbers.
+			name: "xref stream entry with highest object number",
+			pdf:  xrefStreamPDF(fmt.Sprintf("/Type/XRef/Size 1/Index[%d 1]/W[1 1 1]", maxObjectNumber), []byte{1, 0, 0}),
+		},
+		{
+			name: "xref table entry with highest object number",
+			pdf:  xrefTablePDF(fmt.Sprintf("%d 1\n0000000010 00000 n \n", maxObjectNumber), fmt.Sprintf("<</Size %d>>", maxObjectNumber+1)),
+		},
+		{
+			name: "xref stream with too many entries",
+			pdf: xrefStreamPDF(fmt.Sprintf("/Type/XRef/Size %d/W[1 1 1]/Filter/FlateDecode", maxXrefEntries+1),
+				deflate(bytes.Repeat([]byte{1, 0, 0}, maxXrefEntries+1))),
+			wantErr: "cross-reference entries",
 		},
 		{
 			name:    "stream Length negative",
@@ -352,6 +368,52 @@ func TestReadCmapLimits(t *testing.T) {
 			}
 			if m != nil {
 				t.Errorf("readCmap = %+v, want nil", m)
+			}
+		})
+	}
+}
+
+// TestXrefSparse checks that a cross-reference entry with a high object
+// number costs no more memory than one with a low object number.
+func TestXrefSparse(t *testing.T) {
+	const maxAlloc = 1 << 20
+	tests := []struct {
+		name string
+		pdf  []byte
+		want int // entries in the table
+	}{
+		{
+			name: "xref stream",
+			pdf:  xrefStreamPDF(fmt.Sprintf("/Type/XRef/Size 1/Index[%d 1]/W[1 1 1]", maxObjectNumber), []byte{1, 10, 0}),
+			want: 1,
+		},
+		{
+			name: "xref table",
+			pdf:  xrefTablePDF(fmt.Sprintf("%d 1\n0000000010 00000 n \n", maxObjectNumber), fmt.Sprintf("<</Size %d>>", maxObjectNumber+1)),
+			want: 1,
+		},
+		{
+			// Entries at or past the trailer's /Size are dropped.
+			name: "xref table entry past Size",
+			pdf:  xrefTablePDF(fmt.Sprintf("%d 1\n0000000010 00000 n \n", maxObjectNumber), "<</Size 1>>"),
+			want: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var r *Reader
+			var err error
+			n := allocated(func() {
+				r, err = NewReader(bytes.NewReader(tt.pdf), int64(len(tt.pdf)))
+			})
+			if err != nil {
+				t.Fatalf("NewReader: %v", err)
+			}
+			if n > maxAlloc {
+				t.Errorf("NewReader allocated %d bytes, want at most %d", n, maxAlloc)
+			}
+			if len(r.xref) != tt.want {
+				t.Errorf("xref table has %d entries, want %d", len(r.xref), tt.want)
 			}
 		})
 	}

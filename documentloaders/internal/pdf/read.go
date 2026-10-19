@@ -83,7 +83,7 @@ var DebugOn = false
 type Reader struct {
 	f          io.ReaderAt
 	end        int64
-	xref       []xref
+	xref       xrefTable
 	trailer    dict
 	trailerptr objptr
 	key        []byte
@@ -102,20 +102,40 @@ type xref struct {
 	offset   int64
 }
 
+// An xrefTable maps object numbers to cross-reference entries. It is a
+// map rather than a slice indexed by object number so that its size
+// depends on the number of entries a file has, not on the highest
+// object number it names.
+type xrefTable map[uint32]xref
+
+// add records e as the entry for object x unless the table already has
+// one, since sections are read from newest to oldest and the newest
+// entry for an object wins.
+func (t xrefTable) add(x int, e xref) error {
+	if _, ok := t[uint32(x)]; ok {
+		return nil
+	}
+	if len(t) >= maxXrefEntries {
+		return fmt.Errorf("more than %d cross-reference entries", maxXrefEntries)
+	}
+	t[uint32(x)] = e
+	return nil
+}
+
 // Limits on values read from a PDF file. Each value is chosen by
 // whoever wrote the file, so allocations and recursion driven by them
 // must be bounded. Running out of memory or stack is a fatal error that
 // recover cannot catch.
 const (
-	// maxObjectNumber bounds object numbers, and so the size of the
-	// cross-reference table. It is the limit on indirect objects in
-	// ISO 32000-1, Annex C.
+	// maxObjectNumber bounds object numbers. It is the limit on
+	// indirect objects in ISO 32000-1, Annex C.
 	maxObjectNumber = 1<<23 - 1
 
-	// maxXrefPrealloc bounds how many cross-reference entries are
-	// allocated from a declared /Size before any are read. The table
-	// still grows to hold the entries the file has.
-	maxXrefPrealloc = 1 << 16
+	// maxXrefEntries bounds the entries in the cross-reference table,
+	// across all of a file's sections. A compressed xref stream can
+	// describe many entries in few bytes, and each entry costs tens
+	// of bytes of memory.
+	maxXrefEntries = 1 << 18
 
 	// maxXrefFieldWidth bounds an entry of an xref stream's /W array,
 	// a field width in bytes that decodeInt accumulates into an int.
@@ -267,7 +287,7 @@ func (r *Reader) Trailer() Value {
 	return Value{r, r.trailerptr, r.trailer}
 }
 
-func readXref(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
+func readXref(r *Reader, b *buffer) (xrefTable, objptr, dict, error) {
 	tok := b.readToken()
 	if tok == keyword("xref") {
 		return readXrefTable(r, b)
@@ -279,7 +299,7 @@ func readXref(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	return nil, objptr{}, nil, fmt.Errorf("malformed PDF: cross-reference table not found: %v", tok)
 }
 
-func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
+func readXrefStream(r *Reader, b *buffer) (xrefTable, objptr, dict, error) {
 	obj1 := b.readObject()
 	obj, ok := obj1.(objdef)
 	if !ok {
@@ -300,10 +320,8 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	if err := checkObjectRange(0, size); err != nil {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref stream Size: %v", err)
 	}
-	table := make([]xref, min(size, maxXrefPrealloc))
-
-	table, err := readXrefStreamData(r, strm, table, size)
-	if err != nil {
+	table := make(xrefTable)
+	if err := readXrefStreamData(r, strm, table, size); err != nil {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: %v", err)
 	}
 
@@ -342,7 +360,7 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		if psize > size {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref prev stream larger than last stream")
 		}
-		if table, err = readXrefStreamData(r, prev.data.(stream), table, psize); err != nil {
+		if err := readXrefStreamData(r, prev.data.(stream), table, psize); err != nil {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: reading xref prev stream: %v", err)
 		}
 	}
@@ -350,29 +368,29 @@ func readXrefStream(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 	return table, strmptr, strm.hdr, nil
 }
 
-func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xref, error) {
+func readXrefStreamData(r *Reader, strm stream, table xrefTable, size int64) error {
 	index, _ := strm.hdr["Index"].(array)
 	if index == nil {
 		index = array{int64(0), size}
 	}
 	if len(index)%2 != 0 {
-		return nil, fmt.Errorf("invalid Index array %v", objfmt(index))
+		return fmt.Errorf("invalid Index array %v", objfmt(index))
 	}
 	ww, ok := strm.hdr["W"].(array)
 	if !ok {
-		return nil, fmt.Errorf("xref stream missing W array")
+		return fmt.Errorf("xref stream missing W array")
 	}
 
 	var w []int
 	for _, x := range ww {
 		i, ok := x.(int64)
 		if !ok || i < 0 || i > maxXrefFieldWidth {
-			return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+			return fmt.Errorf("invalid W array %v", objfmt(ww))
 		}
 		w = append(w, int(i))
 	}
 	if len(w) < 3 {
-		return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+		return fmt.Errorf("invalid W array %v", objfmt(ww))
 	}
 
 	v := Value{r, objptr{}, strm}
@@ -383,7 +401,7 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 	// An entry must take space in the stream, or Index alone could
 	// size the table.
 	if wtotal == 0 {
-		return nil, fmt.Errorf("invalid W array %v", objfmt(ww))
+		return fmt.Errorf("invalid W array %v", objfmt(ww))
 	}
 	buf := make([]byte, wtotal)
 	data := v.Reader()
@@ -391,16 +409,16 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 		start, ok1 := index[0].(int64)
 		n, ok2 := index[1].(int64)
 		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("malformed Index pair %v %v %T %T", objfmt(index[0]), objfmt(index[1]), index[0], index[1])
+			return fmt.Errorf("malformed Index pair %v %v %T %T", objfmt(index[0]), objfmt(index[1]), index[0], index[1])
 		}
 		index = index[2:]
 		if checkObjectRange(start, n) != nil {
-			return nil, fmt.Errorf("invalid Index pair %d %d", start, n)
+			return fmt.Errorf("invalid Index pair %d %d", start, n)
 		}
 		for i := 0; i < int(n); i++ {
 			_, err := io.ReadFull(data, buf)
 			if err != nil {
-				return nil, fmt.Errorf("error reading xref stream: %v", err)
+				return fmt.Errorf("error reading xref stream: %v", err)
 			}
 			v1 := decodeInt(buf[0:w[0]])
 			if w[0] == 0 {
@@ -409,30 +427,26 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 			v2 := decodeInt(buf[w[0] : w[0]+w[1]])
 			v3 := decodeInt(buf[w[0]+w[1] : w[0]+w[1]+w[2]])
 			x := int(start) + i
-			for cap(table) <= x {
-				table = append(table[:cap(table)], xref{})
-			}
-			if len(table) <= x {
-				table = table[:x+1]
-			}
-			if table[x].ptr != (objptr{}) {
-				continue
-			}
+			var e xref
 			switch v1 {
 			case 0:
-				table[x] = xref{ptr: objptr{0, 65535}}
+				e = xref{ptr: objptr{0, 65535}}
 			case 1:
-				table[x] = xref{ptr: objptr{uint32(x), uint16(v3)}, offset: int64(v2)}
+				e = xref{ptr: objptr{uint32(x), uint16(v3)}, offset: int64(v2)}
 			case 2:
-				table[x] = xref{ptr: objptr{uint32(x), 0}, inStream: true, stream: objptr{uint32(v2), 0}, offset: int64(v3)}
+				e = xref{ptr: objptr{uint32(x), 0}, inStream: true, stream: objptr{uint32(v2), 0}, offset: int64(v3)}
 			default:
 				if DebugOn {
 					fmt.Printf("invalid xref stream type %d: %x\n", v1, buf)
 				}
+				continue
+			}
+			if err := table.add(x, e); err != nil {
+				return err
 			}
 		}
 	}
-	return table, nil
+	return nil
 }
 
 func decodeInt(b []byte) int {
@@ -443,11 +457,9 @@ func decodeInt(b []byte) int {
 	return x
 }
 
-func readXrefTable(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
-	var table []xref
-
-	table, err := readXrefTableData(b, table)
-	if err != nil {
+func readXrefTable(r *Reader, b *buffer) (xrefTable, objptr, dict, error) {
+	table := make(xrefTable)
+	if err := readXrefTableData(b, table); err != nil {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: %v", err)
 	}
 
@@ -471,8 +483,7 @@ func readXrefTable(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		if tok != keyword("xref") {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref Prev does not point to xref")
 		}
-		table, err = readXrefTableData(b, table)
-		if err != nil {
+		if err := readXrefTableData(b, table); err != nil {
 			return nil, objptr{}, nil, fmt.Errorf("malformed PDF: %v", err)
 		}
 
@@ -491,14 +502,16 @@ func readXrefTable(r *Reader, b *buffer) ([]xref, objptr, dict, error) {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: negative trailer /Size %d", size)
 	}
 
-	if size < int64(len(table)) {
-		table = table[:size]
+	for x := range table {
+		if int64(x) >= size {
+			delete(table, x)
+		}
 	}
 
 	return table, objptr{}, trailer, nil
 }
 
-func readXrefTableData(b *buffer, table []xref) ([]xref, error) {
+func readXrefTableData(b *buffer, table xrefTable) error {
 	for {
 		tok := b.readToken()
 		if tok == keyword("trailer") {
@@ -507,31 +520,30 @@ func readXrefTableData(b *buffer, table []xref) ([]xref, error) {
 		start, ok1 := tok.(int64)
 		n, ok2 := b.readToken().(int64)
 		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("malformed xref table")
+			return fmt.Errorf("malformed xref table")
 		}
 		if checkObjectRange(start, n) != nil {
-			return nil, fmt.Errorf("malformed xref table: invalid subsection %d %d", start, n)
+			return fmt.Errorf("malformed xref table: invalid subsection %d %d", start, n)
 		}
 		for i := 0; i < int(n); i++ {
 			off, ok1 := b.readToken().(int64)
 			gen, ok2 := b.readToken().(int64)
 			alloc, ok3 := b.readToken().(keyword)
 			if !ok1 || !ok2 || !ok3 || alloc != keyword("f") && alloc != keyword("n") {
-				return nil, fmt.Errorf("malformed xref table")
+				return fmt.Errorf("malformed xref table")
+			}
+			// Only entries for objects in use count. A newer
+			// section that frees an object does not hide it.
+			if alloc != "n" || off == 0 {
+				continue
 			}
 			x := int(start) + i
-			for cap(table) <= x {
-				table = append(table[:cap(table)], xref{})
-			}
-			if len(table) <= x {
-				table = table[:x+1]
-			}
-			if alloc == "n" && table[x].offset == 0 {
-				table[x] = xref{ptr: objptr{uint32(x), uint16(gen)}, offset: int64(off)}
+			if err := table.add(x, xref{ptr: objptr{uint32(x), uint16(gen)}, offset: int64(off)}); err != nil {
+				return err
 			}
 		}
 	}
-	return table, nil
+	return nil
 }
 
 func findLastLine(buf []byte, s string) int {
@@ -818,11 +830,8 @@ func (v Value) Len() int {
 
 func (r *Reader) resolve(parent objptr, x interface{}) Value {
 	if ptr, ok := x.(objptr); ok {
-		if ptr.id >= uint32(len(r.xref)) {
-			return Value{}
-		}
-		xref := r.xref[ptr.id]
-		if xref.ptr != ptr || !xref.inStream && xref.offset == 0 {
+		xref, ok := r.xref[ptr.id]
+		if !ok || xref.ptr != ptr || !xref.inStream && xref.offset == 0 {
 			return Value{}
 		}
 		if r.depth.Add(1) > maxResolveDepth {
