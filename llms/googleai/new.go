@@ -16,7 +16,8 @@ import (
 )
 
 // apiKeyTransport sets the "key" query parameter on each request, except on
-// a redirect that has left the host of the initial request.
+// a redirect that has left the host of the initial request or gone from
+// HTTPS to HTTP.
 type apiKeyTransport struct {
 	base http.RoundTripper
 	key  string

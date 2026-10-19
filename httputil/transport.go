@@ -64,8 +64,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // This is commonly used with Google APIs and other services that accept API keys
 // as query parameters. It wraps another RoundTripper and automatically adds
 // the API key if not already present in the request. It does not add the key
-// to a redirect that has left the host of the initial request, following the
-// rule [CheckRedirect] applies to credential headers.
+// to a redirect that has left the host of the initial request or gone from
+// HTTPS to HTTP, following the rule [CheckRedirect] applies to credential
+// headers.
 //
 // This transport is particularly useful when working with client libraries that
 // don't properly set API keys when using custom HTTP clients, such as the
@@ -80,8 +81,8 @@ type ApiKeyTransport struct {
 
 // RoundTrip implements the [http.RoundTripper] interface. It adds the API key
 // as a "key" query parameter if not already present and the request has not
-// been redirected away from the initial host, then delegates to the
-// underlying transport.
+// been redirected away from the initial host or from HTTPS to HTTP, then
+// delegates to the underlying transport.
 func (t *ApiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	transport := t.Transport
 	if transport == nil {

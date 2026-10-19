@@ -28,6 +28,11 @@ func TestCheckRedirect(t *testing.T) {
 		{"ipv6", []string{"http://[::1]/a", "http://[::1]:8080/b"}, true},
 		{"ipv6 zone", []string{"http://example.com/a", "http://[fe80::1%25.example.com]/b"}, false},
 		{"away and back", []string{"https://example.com/a", "https://evil.test/b", "https://example.com/c"}, false},
+		{"downgrade", []string{"https://example.com/a", "http://example.com/b"}, false},
+		{"downgrade same port", []string{"https://example.com/a", "http://example.com:443/b"}, false},
+		{"downgrade subdomain", []string{"https://example.com/a", "http://eu.example.com/b"}, false},
+		{"downgrade and back", []string{"https://example.com/a", "http://example.com/b", "https://example.com/c"}, false},
+		{"upgrade", []string{"http://example.com/a", "https://example.com/b"}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,13 +45,15 @@ func TestCheckRedirect(t *testing.T) {
 			req.Header.Set("X-Api-Key", "k2")
 			req.Header.Set("X-Goog-Api-Key", "k3")
 			req.Header["x-api-key"] = []string{"k4"} // not canonical
+			req.Header.Set("Authorization", "Bearer k5")
+			req.Header.Set("Cookie", "k=k6")
 			req.Header.Set("Referer", "https://example.com/a?api_key=k7")
 			req.Header.Set("Accept", "application/json")
 
 			if err := CheckRedirect(req, via); err != nil {
 				t.Fatalf("CheckRedirect: %v", err)
 			}
-			for _, k := range []string{"Api-Key", "X-Api-Key", "X-Goog-Api-Key", "x-api-key", "Referer"} {
+			for _, k := range []string{"Api-Key", "X-Api-Key", "X-Goog-Api-Key", "x-api-key", "Authorization", "Cookie", "Referer"} {
 				if _, ok := req.Header[k]; ok != tt.want {
 					t.Errorf("header %s present = %v, want %v", k, ok, tt.want)
 				}
@@ -141,11 +148,13 @@ func TestCheckRedirectClient(t *testing.T) {
 	tests := []struct {
 		name     string
 		location string // redirect target of /start
-		want     bool   // Api-Key and Referer arrive at /end
+		want     bool   // credentials and Referer arrive at /end
 	}{
 		{"same host", "https://example.com/end", true},
 		{"subdomain", "https://api.example.com/end", true},
 		{"cross host", "https://127.0.0.1/end", false},
+		{"downgrade", "http://example.com/end", false},
+		{"cross host downgrade", "http://127.0.0.1/end", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -177,6 +186,7 @@ func TestCheckRedirectClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.Header.Set("Api-Key", "secret")
+			req.Header.Set("Authorization", "Bearer secret")
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -185,7 +195,7 @@ func TestCheckRedirectClient(t *testing.T) {
 			if got == nil {
 				t.Fatal("redirect not followed")
 			}
-			for _, k := range []string{"Api-Key", "Referer"} {
+			for _, k := range []string{"Api-Key", "Authorization", "Referer"} {
 				if kept := got.Get(k) != ""; kept != tt.want {
 					t.Errorf("%s kept = %v, want %v (%q)", k, kept, tt.want, got.Get(k))
 				}
