@@ -302,3 +302,28 @@ func TestPDFLoadLimits(t *testing.T) {
 		})
 	}
 }
+
+func FuzzLoad(f *testing.F) {
+	for _, name := range []string{"testdata/sample.pdf", "testdata/sample_password.pdf"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(data)
+	}
+	f.Add(sharedContentsPDF(2, "hello"))
+	const contents = "BT /F1 12 Tf (hi) Tj T* ET"
+	f.Add(pdfWithObjects([]string{
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+		"<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>",
+		fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(contents), contents),
+		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+	}, "/Root 1 0 R"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		docs, err := NewPDF(bytes.NewReader(data), int64(len(data))).Load(context.Background())
+		if err != nil && len(docs) != 0 {
+			t.Fatalf("Load returned %d documents and error %v", len(docs), err)
+		}
+	})
+}
