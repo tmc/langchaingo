@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -184,7 +185,15 @@ func TestPDFLoadMalformed(t *testing.T) {
 				"<</Type/Catalog/Pages 2 0 R>>",
 				"<</Type/Pages/Count 1099511627776/Kids[]>>",
 			}, "/Root 1 0 R"),
-			wantErr: "page 1 of 1099511627776 not found",
+			wantErr: "PDF has 1099511627776 pages, more than 16384",
+		},
+		{
+			name: "page count just past limit",
+			pdf: pdfWithObjects([]string{
+				"<</Type/Catalog/Pages 2 0 R>>",
+				fmt.Sprintf("<</Type/Pages/Count %d/Kids[]>>", defaultPDFLimits.pages+1),
+			}, "/Root 1 0 R"),
+			wantErr: fmt.Sprintf("more than %d", defaultPDFLimits.pages),
 		},
 		{
 			// Page used to scan the Kids again, returning the same
@@ -245,4 +254,51 @@ func TestPDFLoadCanceled(t *testing.T) {
 	docs, err := NewPDF(f, finfo.Size()).Load(ctx)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, docs)
+}
+
+// sharedContentsPDF returns a PDF with n pages, all of which show the
+// same text from one content stream.
+func sharedContentsPDF(n int, text string) []byte {
+	kids := strings.Repeat("3 0 R ", n)
+	contents := fmt.Sprintf("BT (%s) Tj ET", text)
+	return pdfWithObjects([]string{
+		"<</Type/Catalog/Pages 2 0 R>>",
+		fmt.Sprintf("<</Type/Pages/Count %d/Kids[%s]>>", n, kids),
+		"<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+		fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(contents), contents),
+	}, "/Root 1 0 R")
+}
+
+func TestPDFLoadLimits(t *testing.T) {
+	limits := pdfLimits{pages: 4, textBytes: 10}
+	tests := []struct {
+		name    string
+		pdf     []byte
+		pages   int    // pages loaded if wantErr is empty
+		wantErr string // empty if load should succeed
+	}{
+		{name: "within limits", pdf: sharedContentsPDF(2, "hello"), pages: 2},
+		{name: "pages at limit", pdf: sharedContentsPDF(4, "hi"), pages: 4},
+		{name: "too many pages", pdf: sharedContentsPDF(5, "hi"), wantErr: "PDF has 5 pages, more than 4"},
+		{name: "page text too long", pdf: sharedContentsPDF(1, "hello world"), wantErr: "PDF text longer than 10 bytes"},
+		{
+			// Each page is within the limit, but all of them are not.
+			name:    "total text too long",
+			pdf:     sharedContentsPDF(3, "hello"),
+			wantErr: "PDF text longer than 10 bytes",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPDF(bytes.NewReader(tt.pdf), int64(len(tt.pdf)))
+			docs, err := p.load(context.Background(), limits)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.Empty(t, docs)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, docs, tt.pages)
+		})
+	}
 }

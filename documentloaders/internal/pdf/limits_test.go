@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -414,6 +415,36 @@ func TestXrefSparse(t *testing.T) {
 			}
 			if len(r.xref) != tt.want {
 				t.Errorf("xref table has %d entries, want %d", len(r.xref), tt.want)
+			}
+		})
+	}
+}
+
+func TestGetPlainTextLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		limit   int
+		want    string
+		wantErr bool
+	}{
+		{name: "under limit", limit: 100, want: "hello\nworld"},
+		{name: "at limit", limit: 11, want: "hello\nworld"},
+		{name: "over limit", limit: 10, wantErr: true},
+		{name: "zero limit", limit: 0, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contents := streamValue("BT (hello) Tj T* (world) Tj ET")
+			page := Page{V: Value{contents.r, objptr{}, dict{"Contents": contents.data}}}
+			got, err := page.GetPlainTextLimit(map[string]*Font{}, tt.limit)
+			if tt.wantErr {
+				if !errors.Is(err, ErrTextLimit) {
+					t.Fatalf("GetPlainTextLimit = %q, %v, want ErrTextLimit", got, err)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("GetPlainTextLimit = %q, %v, want %q", got, err, tt.want)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 )
@@ -516,9 +517,24 @@ type gstate struct {
 // GetPlainText returns the page's all text without format.
 // fonts can be passed in (to improve parsing performance) or left nil
 func (p Page) GetPlainText(fonts map[string]*Font) (result string, err error) {
+	return p.GetPlainTextLimit(fonts, math.MaxInt)
+}
+
+// ErrTextLimit is the error GetPlainTextLimit wraps when a page's text
+// is longer than its limit.
+var ErrTextLimit = errors.New("text limit exceeded")
+
+// GetPlainTextLimit is like GetPlainText, but it stops and returns an
+// error wrapping ErrTextLimit once the page's text is longer than
+// limit bytes.
+func (p Page) GetPlainTextLimit(fonts map[string]*Font, limit int) (result string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			result = ""
+			if e, ok := r.(error); ok && errors.Is(e, ErrTextLimit) {
+				err = e
+				return
+			}
 			err = errors.New(fmt.Sprint(r))
 		}
 	}()
@@ -540,6 +556,9 @@ func (p Page) GetPlainText(fonts map[string]*Font) (result string, err error) {
 			_, err := textBuilder.WriteRune(ch)
 			if err != nil {
 				panic(err)
+			}
+			if textBuilder.Len() > limit {
+				panic(fmt.Errorf("page text longer than %d bytes: %w", limit, ErrTextLimit))
 			}
 		}
 	}
