@@ -8,20 +8,28 @@ import (
 	"github.com/tmc/langchaingo/internal/redirecthost"
 )
 
-// credentialHeaders lists the request headers that carry API credentials
-// but that net/http does not treat as sensitive. On a redirect to another
-// host, net/http drops Authorization, Cookie and similar headers; it copies
-// these unchanged.
+// credentialHeaders lists the request headers that carry credentials but
+// that net/http does not treat as sensitive. On a redirect to another host,
+// net/http drops Authorization, Cookie and similar headers; it copies these
+// unchanged.
+//
+// Referer holds the URL of the previous request, which may contain a
+// credential in its query, such as SerpAPI's api_key or ERNIE's
+// access_token; net/http sets it on every redirect except one from HTTPS
+// to HTTP.
 var credentialHeaders = []string{
 	"Api-Key",        // Azure OpenAI, Azure AI Search, Qdrant
 	"X-Api-Key",      // Anthropic, Zapier NLA
 	"X-Goog-Api-Key", // Google AI
+	"Referer",        // SerpAPI, ERNIE
 }
 
 // CheckRedirect is a redirect policy for [http.Client].
 // Like the net/http default, it stops after 10 redirects.
 // In addition, it removes the API credential headers Api-Key, X-Api-Key and
-// X-Goog-Api-Key when a redirect leaves the host of the initial request.
+// X-Goog-Api-Key, and the Referer header, which net/http sets to the
+// previous URL including any credential in its query, when a redirect
+// leaves the host of the initial request.
 // It follows the rule net/http applies to the Authorization header:
 // the headers are kept while every redirect goes to the initial host
 // or to a subdomain of it, and once dropped they stay dropped.

@@ -1,6 +1,8 @@
 package httputil
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,12 +40,13 @@ func TestCheckRedirect(t *testing.T) {
 			req.Header.Set("X-Api-Key", "k2")
 			req.Header.Set("X-Goog-Api-Key", "k3")
 			req.Header["x-api-key"] = []string{"k4"} // not canonical
+			req.Header.Set("Referer", "https://example.com/a?api_key=k7")
 			req.Header.Set("Accept", "application/json")
 
 			if err := CheckRedirect(req, via); err != nil {
 				t.Fatalf("CheckRedirect: %v", err)
 			}
-			for _, k := range []string{"Api-Key", "X-Api-Key", "X-Goog-Api-Key", "x-api-key"} {
+			for _, k := range []string{"Api-Key", "X-Api-Key", "X-Goog-Api-Key", "x-api-key", "Referer"} {
 				if _, ok := req.Header[k]; ok != tt.want {
 					t.Errorf("header %s present = %v, want %v", k, ok, tt.want)
 				}
@@ -124,6 +127,68 @@ func TestDefaultClientRedirect(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestCheckRedirectClient follows real redirects through an [http.Client]
+// using CheckRedirect. Requests for port 443 of any host go to an HTTPS
+// test server and requests for port 80 to an HTTP one, so that the chain
+// can change host and scheme. Each request starts at
+// https://example.com/start?api_key=secret.
+func TestCheckRedirectClient(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string // redirect target of /start
+		want     bool   // Api-Key and Referer arrive at /end
+	}{
+		{"same host", "https://example.com/end", true},
+		{"subdomain", "https://api.example.com/end", true},
+		{"cross host", "https://127.0.0.1/end", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/start" {
+					http.Redirect(w, r, tt.location, http.StatusFound)
+					return
+				}
+				got = r.Header.Clone()
+			})
+			tlsSrv := httptest.NewTLSServer(h)
+			defer tlsSrv.Close()
+			plainSrv := httptest.NewServer(h)
+			defer plainSrv.Close()
+
+			tr := tlsSrv.Client().Transport.(*http.Transport).Clone()
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dst := plainSrv.Listener.Addr().String()
+				if strings.HasSuffix(addr, ":443") {
+					dst = tlsSrv.Listener.Addr().String()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, dst)
+			}
+			client := &http.Client{Transport: tr, CheckRedirect: CheckRedirect}
+
+			req, err := http.NewRequest(http.MethodGet, "https://example.com/start?api_key=secret", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Api-Key", "secret")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if got == nil {
+				t.Fatal("redirect not followed")
+			}
+			for _, k := range []string{"Api-Key", "Referer"} {
+				if kept := got.Get(k) != ""; kept != tt.want {
+					t.Errorf("%s kept = %v, want %v (%q)", k, kept, tt.want, got.Get(k))
+				}
 			}
 		})
 	}
