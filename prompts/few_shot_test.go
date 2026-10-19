@@ -417,3 +417,42 @@ func TestNewFewShotPrompt_ValidatePrefixAndSuffix(t *testing.T) {
 		})
 	}
 }
+
+func TestFewShotPrompt_FormatPromptExampleDataLiteral(t *testing.T) {
+	t.Setenv("HOME", "/home/fewshot-secret")
+
+	examples := []map[string]string{
+		{"question": "{{.x}}"},
+		{"question": `{{env "HOME"}}`},
+	}
+	want := "Examples:\nQ: {{.x}}\nQ: {{env \"HOME\"}}\nNow: value"
+
+	for _, tc := range []struct {
+		name     string
+		examples []map[string]string
+		selector ExampleSelector
+	}{
+		{name: "examples", examples: examples},
+		{name: "selector", selector: staticExampleSelector{examples: examples}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewFewShotPrompt(NewPromptTemplate("Q: {{.question}}", []string{"question"}),
+				tc.examples, tc.selector, "Examples:", "Now: {{.x}}", []string{"x"}, nil, "\n",
+				TemplateFormatGoTemplate, true)
+			if err != nil {
+				t.Fatalf("NewFewShotPrompt: %v", err)
+			}
+			pv, err := p.FormatPrompt(map[string]any{"x": "value"})
+			if err != nil {
+				t.Fatalf("FormatPrompt: %v", err)
+			}
+			got := pv.String()
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("FormatPrompt (-want +got):\n%s", diff)
+			}
+			if strings.Contains(got, "fewshot-secret") {
+				t.Errorf("FormatPrompt output contains HOME value: %q", got)
+			}
+		})
+	}
+}
