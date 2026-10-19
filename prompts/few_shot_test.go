@@ -2,6 +2,7 @@ package prompts
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -61,7 +62,7 @@ func TestFewShotPrompt_Format(t *testing.T) {
 			TemplateFormatGoTemplate,
 			true,
 			true,
-			`template validation failed: template execution failure: template: template:1:12: executing "template" at <.foo>: map has no entry for key "foo"`,
+			`template validation failed: suffix: template execution failure: template: template:1:12: executing "template" at <.foo>: map has no entry for key "foo"`,
 		},
 		{
 			"inputVariables neither Examples nor ExampleSelector w err",
@@ -117,7 +118,7 @@ func TestFewShotPrompt_Format(t *testing.T) {
 			TemplateFormatGoTemplate,
 			true,
 			true,
-			"template validation failed: template execution failure: template: template:1:23: executing \"template\" at <.wrong_content>: map has no entry for key " +
+			"template validation failed: prefix: template execution failure: template: template:1:23: executing \"template\" at <.wrong_content>: map has no entry for key " +
 				"\"wrong_content\"",
 		},
 	}
@@ -340,5 +341,79 @@ func TestFewShotPrompt_UnknownTemplateFormat(t *testing.T) {
 	_, err := p.Format(map[string]any{"input": "x"})
 	if !errors.Is(err, ErrInvalidTemplateFormat) {
 		t.Errorf("Format error = %v, want %v", err, ErrInvalidTemplateFormat)
+	}
+}
+
+func TestNewFewShotPrompt_ValidatePrefixAndSuffix(t *testing.T) {
+	t.Parallel()
+
+	examplePrompt := NewPromptTemplate("Q: {{.question}}", []string{"question"})
+	examples := []map[string]string{{"question": "q"}}
+
+	testCases := []struct {
+		name    string
+		prefix  string
+		suffix  string
+		format  TemplateFormat
+		wantErr string
+	}{
+		{
+			// Joined, these form a valid {{if}}...{{end}} block, but each
+			// is rendered on its own.
+			name:    "go template action split across prefix and suffix",
+			prefix:  "{{if .input}}Examples:",
+			suffix:  "{{end}}Now: {{.input}}",
+			format:  TemplateFormatGoTemplate,
+			wantErr: "template validation failed: prefix: ",
+		},
+		{
+			name:    "jinja2 block split across prefix and suffix",
+			prefix:  "{% if input %}Examples:",
+			suffix:  "{% endif %}Now: {{ input }}",
+			format:  TemplateFormatJinja2,
+			wantErr: "template validation failed: prefix: ",
+		},
+		{
+			name:    "fstring placeholder split across prefix and suffix",
+			prefix:  "Examples: {",
+			suffix:  "input}",
+			format:  TemplateFormatFString,
+			wantErr: "template validation failed: prefix: ",
+		},
+		{
+			name:    "invalid suffix",
+			prefix:  "Examples:",
+			suffix:  "Now: {{.missing}}",
+			format:  TemplateFormatGoTemplate,
+			wantErr: "template validation failed: suffix: ",
+		},
+		{
+			name:   "valid prefix and suffix",
+			prefix: "About {{.input}}:",
+			suffix: "Now: {{.input}}",
+			format: TemplateFormatGoTemplate,
+		},
+		{
+			name:   "valid prefix and suffix with zero format",
+			prefix: "About {{.input}}:",
+			suffix: "Now: {{.input}}",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewFewShotPrompt(examplePrompt, examples, nil, tc.prefix, tc.suffix,
+				[]string{"input"}, nil, "\n", tc.format, true)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("NewFewShotPrompt: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+				t.Fatalf("NewFewShotPrompt error = %v, want prefix %q", err, tc.wantErr)
+			}
+		})
 	}
 }

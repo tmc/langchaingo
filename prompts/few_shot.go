@@ -3,6 +3,7 @@ package prompts
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tmc/langchaingo/llms"
@@ -43,7 +44,8 @@ type FewShotPrompt struct {
 }
 
 // NewFewShotPrompt creates a new few-shot prompt with the given input. It returns error if there is no example, both
-// examples and exampleSelector are provided, or CheckValidTemplate returns err when ValidateTemplate is true.
+// examples and exampleSelector are provided, or, when validateTemplate is true, CheckValidTemplate returns an error
+// for prefix or suffix. Prefix and suffix are validated separately because they are rendered separately.
 func NewFewShotPrompt(examplePrompt PromptTemplate, examples []map[string]string, exampleSelector ExampleSelector,
 	prefix string, suffix string, input []string, partialInput map[string]interface{},
 	exampleSeparator string, templateFormat TemplateFormat, validateTemplate bool,
@@ -69,10 +71,12 @@ func NewFewShotPrompt(examplePrompt PromptTemplate, examples []map[string]string
 	}
 
 	if prompt.ValidateTemplate {
-		err := CheckValidTemplate(prompt.Prefix+prompt.Suffix, prompt.templateFormat(), append(input,
-			getMapKeys(partialInput)...))
-		if err != nil {
-			return nil, fmt.Errorf("template validation failed: %w", err)
+		vars := append(slices.Clip(input), getMapKeys(partialInput)...)
+		if err := CheckValidTemplate(prompt.Prefix, prompt.templateFormat(), vars); err != nil {
+			return nil, fmt.Errorf("template validation failed: prefix: %w", err)
+		}
+		if err := CheckValidTemplate(prompt.Suffix, prompt.templateFormat(), vars); err != nil {
+			return nil, fmt.Errorf("template validation failed: suffix: %w", err)
 		}
 	}
 	return prompt, nil
