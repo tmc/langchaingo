@@ -35,7 +35,8 @@ type FewShotPrompt struct {
 	PartialVariables map[string]any
 	// String separator used to join the prefix, the examples, and suffix.
 	ExampleSeparator string
-	// The format of the prompt template. Options are: 'f-string', 'jinja2'.
+	// TemplateFormat is the syntax of Prefix and Suffix. The zero value means
+	// [TemplateFormatGoTemplate]. ExamplePrompt uses its own TemplateFormat.
 	TemplateFormat TemplateFormat
 	// Whether to try validating the template.
 	ValidateTemplate bool
@@ -68,7 +69,7 @@ func NewFewShotPrompt(examplePrompt PromptTemplate, examples []map[string]string
 	}
 
 	if prompt.ValidateTemplate {
-		err := CheckValidTemplate(prompt.Prefix+prompt.Suffix, prompt.TemplateFormat, append(input,
+		err := CheckValidTemplate(prompt.Prefix+prompt.Suffix, prompt.templateFormat(), append(input,
 			getMapKeys(partialInput)...))
 		if err != nil {
 			return nil, fmt.Errorf("template validation failed: %w", err)
@@ -144,21 +145,29 @@ func (p *FewShotPrompt) Format(values map[string]interface{}) (string, error) {
 
 	// Render prefix and suffix as templates, but never re-parse the already
 	// rendered examples: their content is data and may be attacker-controlled.
-	render := defaultFormatterMapping[p.TemplateFormat]
 	prefix, suffix := p.Prefix, p.Suffix
 	if prefix != "" {
-		if prefix, err = render(prefix, resolvedValues); err != nil {
+		if prefix, err = RenderTemplate(prefix, p.templateFormat(), resolvedValues); err != nil {
 			return "", fmt.Errorf("rendering prefix: %w", err)
 		}
 	}
 	if suffix != "" {
-		if suffix, err = render(suffix, resolvedValues); err != nil {
+		if suffix, err = RenderTemplate(suffix, p.templateFormat(), resolvedValues); err != nil {
 			return "", fmt.Errorf("rendering suffix: %w", err)
 		}
 	}
 	rendered := *p
 	rendered.Prefix, rendered.Suffix = prefix, suffix
 	return rendered.AssemblePieces(exampleStrings), nil
+}
+
+// templateFormat returns p.TemplateFormat, or [TemplateFormatGoTemplate]
+// if it is unset.
+func (p *FewShotPrompt) templateFormat() TemplateFormat {
+	if p.TemplateFormat == "" {
+		return TemplateFormatGoTemplate
+	}
+	return p.TemplateFormat
 }
 
 // AssemblePieces assembles the pieces of the few-shot prompt.

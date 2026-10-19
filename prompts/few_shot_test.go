@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -275,5 +276,69 @@ func TestFewShotPrompt_FormatDoesNotRenderExampleData(t *testing.T) {
 				t.Errorf("unexpected prompt output (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestFewShotPrompt_ZeroTemplateFormat(t *testing.T) {
+	t.Parallel()
+
+	// This is the FewShotPrompt example from the package documentation.
+	p := &FewShotPrompt{
+		ExamplePrompt: NewPromptTemplate(
+			"Q: {{.question}}\nA: {{.answer}}",
+			[]string{"question", "answer"},
+		),
+		Examples: []map[string]string{
+			{"question": "What is 2+2?", "answer": "4"},
+			{"question": "What is 3+3?", "answer": "6"},
+		},
+		ExampleSeparator: "\n\n",
+		Suffix:           "Q: {{.question}}\nA:",
+		InputVariables:   []string{"question"},
+	}
+	want := "Q: What is 2+2?\nA: 4\n\nQ: What is 3+3?\nA: 6\n\nQ: What is 4+4?\nA:"
+
+	got, err := p.Format(map[string]any{"question": "What is 4+4?"})
+	if err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Format (-want +got):\n%s", diff)
+	}
+
+	pv, err := p.FormatPrompt(map[string]any{"question": "What is 4+4?"})
+	if err != nil {
+		t.Fatalf("FormatPrompt: %v", err)
+	}
+	if diff := cmp.Diff(want, pv.String()); diff != "" {
+		t.Errorf("FormatPrompt (-want +got):\n%s", diff)
+	}
+
+	q, err := NewFewShotPrompt(p.ExamplePrompt, p.Examples, nil, "", p.Suffix,
+		p.InputVariables, nil, p.ExampleSeparator, "", true)
+	if err != nil {
+		t.Fatalf("NewFewShotPrompt: %v", err)
+	}
+	got, err = q.Format(map[string]any{"question": "What is 4+4?"})
+	if err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("NewFewShotPrompt Format (-want +got):\n%s", diff)
+	}
+}
+
+func TestFewShotPrompt_UnknownTemplateFormat(t *testing.T) {
+	t.Parallel()
+
+	p := &FewShotPrompt{
+		ExamplePrompt:  NewPromptTemplate("Q: {{.question}}", []string{"question"}),
+		Examples:       []map[string]string{{"question": "q"}},
+		Suffix:         "Now: {{.input}}",
+		TemplateFormat: "mustache",
+	}
+	_, err := p.Format(map[string]any{"input": "x"})
+	if !errors.Is(err, ErrInvalidTemplateFormat) {
+		t.Errorf("Format error = %v, want %v", err, ErrInvalidTemplateFormat)
 	}
 }
