@@ -6,10 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/internal/httprr"
+	"github.com/tmc/langchaingo/llms/fake"
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/memory"
+	"github.com/tmc/langchaingo/prompts"
 	"github.com/tmc/langchaingo/schema"
 )
 
@@ -169,4 +172,38 @@ func TestConversationalRetrievalQAFromLLMWithConversationTokenBuffer(t *testing.
 	result, err = Run(ctx, chain, "Did he mention who she succeeded")
 	require.NoError(t, err)
 	require.True(t, strings.Contains(result, "Justice Stephen Breyer"), "expected  Justice Stephen Breyer in result")
+}
+
+func TestConversationalRetrievalQAOutputKeys(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answerKey, combineKey, condenseKey string
+	}{
+		{"custom answer", "answer", "text", "text"},
+		{"custom inner keys", "text", "response", "standalone"},
+		{"custom condense", "text", "text", "standalone"},
+		{"defaults", "text", "text", "text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			combine := LoadStuffQA(fake.NewFakeLLM([]string{"first answer", "second answer"}))
+			combine.LLMChain.OutputKey = tc.combineKey
+			condense := NewLLMChain(fake.NewFakeLLM([]string{"standalone question"}),
+				prompts.NewPromptTemplate("{{.chat_history}} {{.question}}", []string{"chat_history", "question"}))
+			condense.OutputKey = tc.condenseKey
+			mem := memory.NewConversationBuffer(memory.WithOutputKey(tc.answerKey))
+			chain := NewConversationalRetrievalQA(combine, condense, testConversationalRetriever{}, mem)
+			chain.OutputKey = tc.answerKey
+			assert.Equal(t, []string{tc.answerKey}, chain.GetOutputKeys())
+			for _, want := range []string{"first answer", "second answer"} {
+				got, err := Run(ctx, chain, "question")
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+			messages, err := mem.ChatHistory.Messages(ctx)
+			require.NoError(t, err)
+			require.Len(t, messages, 4)
+			require.Equal(t, "second answer", messages[3].GetContent())
+		})
+	}
 }

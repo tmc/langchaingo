@@ -128,7 +128,7 @@ func (c ConversationalRetrievalQA) Call(ctx context.Context, values map[string]a
 
 	output := make(map[string]any)
 
-	output[_llmChainDefaultOutputKey] = result
+	output[c.OutputKey] = result
 	if c.ReturnSourceDocuments {
 		output[_conversationalRetrievalQADefaultSourceDocumentKey] = docs
 	}
@@ -148,7 +148,7 @@ func (c ConversationalRetrievalQA) GetInputKeys() []string {
 }
 
 func (c ConversationalRetrievalQA) GetOutputKeys() []string {
-	outputKeys := append([]string{}, c.CombineDocumentsChain.GetOutputKeys()...)
+	outputKeys := []string{c.OutputKey}
 	if c.ReturnSourceDocuments {
 		outputKeys = append(outputKeys, _conversationalRetrievalQADefaultSourceDocumentKey)
 	}
@@ -169,7 +169,7 @@ func (c ConversationalRetrievalQA) getQuestion(
 		return question, nil
 	}
 
-	results, err := Call(
+	return Predict(
 		ctx,
 		c.CondenseQuestionChain,
 		map[string]any{
@@ -177,16 +177,6 @@ func (c ConversationalRetrievalQA) getQuestion(
 			"question":     question,
 		},
 	)
-	if err != nil {
-		return "", err
-	}
-
-	newQuestion, ok := results[c.OutputKey].(string)
-	if !ok {
-		return "", ErrInvalidOutputValues
-	}
-
-	return newQuestion, nil
 }
 
 func (c ConversationalRetrievalQA) rephraseQuestion(question string, newQuestion string) string {
