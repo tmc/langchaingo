@@ -43,14 +43,13 @@ func (p RegexDict) GetFormatInstructions() string {
 
 func (p RegexDict) parse(text string) (map[string]string, error) {
 	results := make(map[string]string, len(p.OutputKeyToFormat))
-	// We only expect to get a single matched value pair for each output key.
-	expectedMatches := 2
+	minimumMatches := 2
 
 	for key, format := range p.OutputKeyToFormat {
 		expression := regexp.MustCompile(fmt.Sprintf(regexDictPattern, format))
 		matches := expression.FindStringSubmatch(text)
 
-		if len(matches) < expectedMatches {
+		if len(matches) < minimumMatches {
 			return nil, ParseError{
 				Text:   text,
 				Reason: fmt.Sprintf("No match found for expression %s", expression),
