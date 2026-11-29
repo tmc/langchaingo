@@ -164,7 +164,7 @@ func (c MapRerankDocuments) formatOutputs(outputs []map[string]any) map[string]a
 	formattedOutputs := make(map[string]any)
 	answerOutput := maps.Clone(outputs[0])
 
-	formattedOutputs[c.LLMChain.OutputKey] = answerOutput[c.AnswerKey]
+	formattedOutputs[c.OutputKey] = answerOutput[c.AnswerKey]
 
 	if !c.ReturnIntermediateSteps {
 		return formattedOutputs
@@ -190,7 +190,7 @@ func (c MapRerankDocuments) GetInputKeys() []string {
 
 // GetOutputKeys returns the output keys for the MapRerankDocuments chain.
 func (c MapRerankDocuments) GetOutputKeys() []string {
-	outputKeys := c.LLMChain.GetOutputKeys()
+	outputKeys := []string{c.OutputKey}
 
 	if c.ReturnIntermediateSteps {
 		outputKeys = append(outputKeys, _intermediateStepsOutputKey)
