@@ -119,9 +119,13 @@ func (t Tool) searchWiKi(ctx context.Context, input string) (string, error) {
 		if !ok {
 			return "", ErrUnexpectedAPIResult
 		}
-		if len(page.Extract) >= t.DocMaxChars {
-			result += page.Extract[0:t.DocMaxChars]
-			continue
+		remaining := t.DocMaxChars
+		for i := range page.Extract {
+			if remaining == 0 {
+				page.Extract = page.Extract[:i]
+				break
+			}
+			remaining--
 		}
 		result += page.Extract
 	}
