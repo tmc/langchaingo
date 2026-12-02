@@ -2,11 +2,14 @@ package chains
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/tmc/langchaingo/internal/httprr"
+	"github.com/tmc/langchaingo/llms/fake"
 	"github.com/tmc/langchaingo/llms/openai"
 )
 
@@ -87,5 +90,46 @@ func TestAPI(t *testing.T) {
 	}
 	if !strings.Contains(answer, "Munich") {
 		t.Fatalf("Expected result to contain the keyword 'Munich'")
+	}
+}
+
+type apiBodyTransport struct {
+	t      *testing.T
+	method string
+	body   string
+}
+
+func (r apiBodyTransport) Do(req *http.Request) (*http.Response, error) {
+	r.t.Helper()
+	var data []byte
+	if req.Body != nil {
+		var err error
+		data, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if req.Method != r.method || string(data) != r.body {
+		r.t.Errorf("request = %s %q, want %s %q", req.Method, data, r.method, r.body)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("updated"))}, nil
+}
+func TestAPIChainRequestBodyMethods(t *testing.T) {
+	for _, method := range []string{http.MethodPatch, http.MethodDelete, http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			request, err := json.Marshal(map[string]any{"method": method, "url": "https://api.example.test/item/1", "body": map[string]string{"name": "updated"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := fake.NewFakeLLM([]string{string(request), "done"})
+			chain := NewAPIChain(model, apiBodyTransport{t, method, `{"name":"updated"}`})
+			output, err := Call(context.Background(), chain, map[string]any{"input": "update item", "api_docs": "Supports PATCH, DELETE, POST and PUT with a JSON body"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output["answer"] != "done" {
+				t.Errorf("answer = %v", output["answer"])
+			}
+		})
 	}
 }

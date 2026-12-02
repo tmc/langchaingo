@@ -138,7 +138,7 @@ func (a APIChain) runRequest(
 ) (string, error) {
 	var bodyReader io.Reader
 
-	if method == "POST" || method == "PUT" {
+	if body != nil || method == http.MethodPost || method == http.MethodPut {
 		bodyBytes, err := json.Marshal(body)
 		if err != nil {
 			return "", err
