@@ -57,3 +57,24 @@ func TestMapReduce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "foo\n\nboo\n\nzoo\n\ndoo", result)
 }
+
+func TestMapReduceAutomaticInputVariables(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, mapKey, reduceKey string }{
+		{"custom map input", "document", "input_documents"},
+		{"custom reduce input", "context", "documents"},
+		{"custom map and reduce inputs", "document", "documents"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reduce := NewStuffDocuments(NewLLMChain(&testLanguageModel{}, prompts.NewPromptTemplate("{{.context}}", []string{"context"})))
+			reduce.InputKey = tc.reduceKey
+			c := NewMapReduceDocuments(
+				NewLLMChain(&testLanguageModel{}, prompts.NewPromptTemplate("{{."+tc.mapKey+"}}", []string{tc.mapKey})), reduce,
+			)
+			result, err := Run(context.Background(), c, []schema.Document{{PageContent: "first"}, {PageContent: "second"}})
+			require.NoError(t, err)
+			require.Equal(t, "first\n\nsecond", result)
+			require.ElementsMatch(t, []string{"input_documents"}, c.GetInputKeys())
+		})
+	}
+}
