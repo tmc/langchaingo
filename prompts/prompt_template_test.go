@@ -74,3 +74,22 @@ func TestPromptTemplateFormatPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptTemplateFStringRequiresClosingBrace(t *testing.T) {
+	for _, template := range []string{"Hello {name", "Hello { name ", "{name} and {name"} {
+		t.Run(template, func(t *testing.T) {
+			p := NewPromptTemplate(template, []string{"name"})
+			p.TemplateFormat = TemplateFormatFString
+			_, err := p.Format(map[string]any{"name": "Alice"})
+			if err == nil {
+				t.Fatal("expected an error for unclosed replacement field")
+			}
+		})
+	}
+	p := NewPromptTemplate("Hello {name}; literal {{name}}", []string{"name"})
+	p.TemplateFormat = TemplateFormatFString
+	got, err := p.Format(map[string]any{"name": "Alice"})
+	if err != nil || got != "Hello Alice; literal {name}" {
+		t.Fatalf("valid format = %q, %v", got, err)
+	}
+}
