@@ -244,8 +244,10 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 	apiMetadata := make(map[string]any)
 	if opts.Metadata != nil {
 		for k, v := range opts.Metadata {
-			// Skip internal metadata keys
-			if k == "thinking_config" || strings.HasPrefix(k, "openai:") {
+			// Skip internal and cross-provider metadata keys
+			if k == "thinking_config" || k == "prompt_caching" || k == "CachedContentName" ||
+				strings.HasPrefix(k, "openai:") || strings.HasPrefix(k, "anthropic:") ||
+				strings.HasPrefix(k, "googleai:") || strings.HasPrefix(k, "bedrock:") {
 				continue
 			}
 			apiMetadata[k] = v
