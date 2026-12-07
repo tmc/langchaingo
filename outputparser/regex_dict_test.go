@@ -31,11 +31,13 @@ we expect the result to only contain the following fields:
  {key = action_input, value = "How to use this class?"}.
 }`
 
-	testCases := []struct {
+	type regexCase struct {
+		text          string
 		noUpdateValue string
 		outputKeys    map[string]string
 		expected      map[string]string
-	}{
+	}
+	testCases := []regexCase{
 		{
 			noUpdateValue: "",
 			outputKeys: map[string]string{
@@ -58,11 +60,36 @@ we expect the result to only contain the following fields:
 			},
 		},
 	}
+	for _, format := range []string{"(Action|Task)", "(?P<label>Action|Task)", "((Action)|Task)", "(?P<value>Action|Task)"} {
+		testCases = append(testCases,
+			regexCase{
+				text:          "Action: Search",
+				noUpdateValue: "N/A",
+				outputKeys:    map[string]string{"action": format},
+				expected:      map[string]string{"action": "Search"},
+			},
+			regexCase{
+				text:          "Task: N/A",
+				noUpdateValue: "N/A",
+				outputKeys:    map[string]string{"action": format},
+				expected:      map[string]string{},
+			},
+		)
+	}
+	testCases = append(testCases, regexCase{
+		text:       "Action: first. Action: second.",
+		outputKeys: map[string]string{"action": "Action"},
+		expected:   map[string]string{"action": "first."},
+	})
 
 	for _, tc := range testCases {
 		parser := outputparser.NewRegexDict(tc.outputKeys, tc.noUpdateValue)
 
-		actual, err := parser.Parse(testText)
+		text := tc.text
+		if text == "" {
+			text = testText
+		}
+		actual, err := parser.Parse(text)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
