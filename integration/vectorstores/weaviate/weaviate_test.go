@@ -1,4 +1,4 @@
-package weaviate
+package weaviate_test
 
 import (
 	"context"
@@ -20,6 +20,8 @@ import (
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/vectorstores"
+	"github.com/tmc/langchaingo/vectorstores/weaviate"
+	weaviateclient "github.com/weaviate/weaviate-go-client/v5/weaviate"
 	"github.com/weaviate/weaviate-go-client/v5/weaviate/filters"
 	"github.com/weaviate/weaviate/entities/models"
 )
@@ -66,17 +68,24 @@ func randomizedCamelCaseClass() string {
 	return "Test" + strings.ReplaceAll(uuid.New().String(), "-", "")
 }
 
-func createTestClass(ctx context.Context, s Store) error {
-	properties := make([]*models.Property, 0, len(s.queryAttrs))
-	for _, v := range s.queryAttrs {
+func createTestClass(ctx context.Context, scheme, host, indexName string, queryAttrs []string) error {
+	client, err := weaviateclient.NewClient(weaviateclient.Config{
+		Scheme: scheme,
+		Host:   host,
+	})
+	if err != nil {
+		return err
+	}
+	properties := make([]*models.Property, 0, len(queryAttrs))
+	for _, v := range queryAttrs {
 		properties = append(properties, &models.Property{
 			Name:        v,
 			Description: fmt.Sprintf("test property %s", v),
 			DataType:    []string{"text"},
 		})
 	}
-	return s.client.Schema().ClassCreator().WithClass(&models.Class{
-		Class:       s.indexName,
+	return client.Schema().ClassCreator().WithClass(&models.Class{
+		Class:       indexName,
 		Description: "test class",
 		VectorIndexConfig: map[string]any{
 			"distance": "cosine",
@@ -170,17 +179,18 @@ func TestWeaviateStoreRest(t *testing.T) {
 
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"country"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"country"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"country"})
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -209,16 +219,17 @@ func TestWeaviateStoreRestWithScoreThreshold(t *testing.T) {
 
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -260,17 +271,18 @@ func TestMetadataSearch(t *testing.T) {
 	scheme, host := getWeaviateTestContainerSchemeAndHost(t)
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"type"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"type"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"type"})
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -306,17 +318,18 @@ func TestDeduplicater(t *testing.T) {
 	scheme, host := getWeaviateTestContainerSchemeAndHost(t)
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"type"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"type"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"type"})
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -350,16 +363,17 @@ func TestSimilaritySearchWithInvalidScoreThreshold(t *testing.T) {
 	scheme, host := getWeaviateTestContainerSchemeAndHost(t)
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -398,18 +412,19 @@ func TestWeaviateAsRetriever(t *testing.T) {
 
 	e, llm := createOpenAIClient(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
 	)
 	require.NoError(t, err)
 
 	nameSpace := uuid.New().String()
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(
@@ -446,17 +461,18 @@ func TestWeaviateAsRetrieverWithScoreThreshold(t *testing.T) {
 
 	e, llm := createOpenAIClient(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
 	)
 	require.NoError(t, err)
 
 	nameSpace := randomizedCamelCaseClass()
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(
@@ -503,17 +519,18 @@ func TestWeaviateAsRetrieverWithMetadataFilterEqualsClause(t *testing.T) {
 
 	e, llm := createOpenAIClient(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"location"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"location"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"location"})
 	require.NoError(t, err)
 
 	nameSpace := randomizedCamelCaseClass()
@@ -592,17 +609,18 @@ func TestWeaviateAsRetrieverWithMetadataFilterNotSelected(t *testing.T) {
 
 	e, llm := createOpenAIClient(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"location"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"location"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"location"})
 	require.NoError(t, err)
 
 	nameSpace := randomizedCamelCaseClass()
@@ -652,17 +670,18 @@ func TestWeaviateAsRetrieverWithMetadataFilters(t *testing.T) {
 
 	e, llm := createOpenAIClient(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"location"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"location"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"location"})
 	require.NoError(t, err)
 
 	nameSpace := randomizedCamelCaseClass()
@@ -735,16 +754,17 @@ func TestWeaviateStoreAdditionalFieldsDefaults(t *testing.T) {
 
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -777,17 +797,18 @@ func TestWeaviateStoreAdditionalFieldsAdded(t *testing.T) {
 
 	e := createOpenAIEmbedder(t)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(e),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithAdditionalFields([]string{"id", "vector", "certainty", "distance"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(e),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithAdditionalFields([]string{"id", "vector", "certainty", "distance"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, nil)
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{
@@ -840,17 +861,18 @@ func TestWeaviateWithOptionEmbedder(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	store, err := New(
-		WithScheme(scheme),
-		WithHost(host),
-		WithEmbedder(notme),
-		WithNameSpace(uuid.New().String()),
-		WithIndexName(randomizedCamelCaseClass()),
-		WithQueryAttrs([]string{"country"}),
+	indexName := randomizedCamelCaseClass()
+	store, err := weaviate.New(
+		weaviate.WithScheme(scheme),
+		weaviate.WithHost(host),
+		weaviate.WithEmbedder(notme),
+		weaviate.WithNameSpace(uuid.New().String()),
+		weaviate.WithIndexName(indexName),
+		weaviate.WithQueryAttrs([]string{"country"}),
 	)
 	require.NoError(t, err)
 
-	err = createTestClass(ctx, store)
+	err = createTestClass(ctx, scheme, host, indexName, []string{"country"})
 	require.NoError(t, err)
 
 	_, err = store.AddDocuments(ctx, []schema.Document{

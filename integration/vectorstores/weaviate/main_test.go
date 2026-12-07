@@ -1,4 +1,4 @@
-package milvus
+package weaviate_test
 
 import (
 	"os"
@@ -8,6 +8,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	testctr.EnsureTestEnv()
-	os.Exit(m.Run())
+	code := testctr.EnsureTestEnv()
+	if code == 0 {
+		code = m.Run()
+	}
+	os.Exit(code)
 }

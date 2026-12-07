@@ -1,4 +1,4 @@
-package mysql
+package postgresql_test
 
 import (
 	"os"
