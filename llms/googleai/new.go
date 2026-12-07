@@ -86,9 +86,8 @@ func (g *GoogleAI) Close() error {
 }
 
 // SupportsReasoning implements the ReasoningModel interface.
-// Returns true if the current model supports reasoning/thinking tokens.
+// Returns true if the configured model supports reasoning/thinking tokens.
 func (g *GoogleAI) SupportsReasoning() bool {
-	// Check the current model (may have been overridden by WithModel option)
 	model := g.model
 	if model == "" {
 		model = g.opts.DefaultModel
