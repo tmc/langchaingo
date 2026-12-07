@@ -142,12 +142,16 @@ func (p *FewShotPrompt) Format(values map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("formatting examples: %w", errors.Join(errs...))
 	}
 
-	template := p.AssemblePieces(exampleStrings)
-	result, err := defaultFormatterMapping[p.TemplateFormat](template, resolvedValues)
+	formatted := *p
+	formatted.Prefix, err = defaultFormatterMapping[p.TemplateFormat](p.Prefix, resolvedValues)
 	if err != nil {
 		return "", fmt.Errorf("rendering template: %w", err)
 	}
-	return result, nil
+	formatted.Suffix, err = defaultFormatterMapping[p.TemplateFormat](p.Suffix, resolvedValues)
+	if err != nil {
+		return "", fmt.Errorf("rendering template: %w", err)
+	}
+	return formatted.AssemblePieces(exampleStrings), nil
 }
 
 // AssemblePieces assembles the pieces of the few-shot prompt.

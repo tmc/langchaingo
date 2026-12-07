@@ -151,3 +151,34 @@ func checkError(t *testing.T, err error, expected string) bool {
 	}
 	return false
 }
+
+func TestFewShotPromptPreservesExampleData(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                             string
+		format                           TemplateFormat
+		example, prefix, suffix, literal string
+	}{
+		{"go template", TemplateFormatGoTemplate, "{{.answer}}", "Examples for {{.topic}}", "Question: {{.question}}", "{{.question}}"},
+		{"f-string JSON", TemplateFormatFString, "{answer}", "Examples for {topic}", "Question: {question}", `{"answer": "example"}`},
+		{"jinja template", TemplateFormatJinja2, "{{ answer }}", "Examples for {{ topic }}", "Question: {{ question }}", "{{ question }}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			example := NewPromptTemplate(tc.example, []string{"answer"})
+			example.TemplateFormat = tc.format
+			p, err := NewFewShotPrompt(example, []map[string]string{{"answer": tc.literal}}, nil,
+				tc.prefix, tc.suffix, []string{"question"}, map[string]any{"topic": "templates"}, "\n", tc.format, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := p.Format(map[string]any{"question": "current input"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Examples for templates\n" + tc.literal + "\nQuestion: current input"
+			if got != want {
+				t.Fatalf("Format() = %q, want %q", got, want)
+			}
+		})
+	}
+}
