@@ -1,6 +1,6 @@
 # Weekly dependency updates, grouped into one pull request per ecosystem.
-# Example modules are not listed: each is its own module, updated by hand
-# after a release (make update-examples, then go get and go mod tidy).
+# Examples share a single examples/go.mod that replaces langchaingo with the
+# local module root.
 version: 2
 updates:
   - package-ecosystem: gomod
