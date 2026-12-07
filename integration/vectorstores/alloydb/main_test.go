@@ -1,4 +1,4 @@
-package weaviate
+package alloydb_test
 
 import (
 	"os"
@@ -8,9 +8,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	code := testctr.EnsureTestEnv()
-	if code == 0 {
-		code = m.Run()
-	}
-	os.Exit(code)
+	testctr.EnsureTestEnv()
+	os.Exit(m.Run())
 }

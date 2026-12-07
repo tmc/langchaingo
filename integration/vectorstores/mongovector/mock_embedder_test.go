@@ -1,4 +1,4 @@
-package mongovector
+package mongovector_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/tmc/langchaingo/embeddings"
 	"github.com/tmc/langchaingo/schema"
+	"github.com/tmc/langchaingo/vectorstores/mongovector"
 	"github.com/tmc/langchaingo/vectorstores"
 )
 
@@ -86,7 +87,7 @@ func (emb *mockEmbedder) EmbedQuery(context.Context, string) ([]float32, error) 
 }
 
 // Insert all of the mock documents collected by the embedder.
-func flushMockDocuments(ctx context.Context, store Store, emb *mockEmbedder) error {
+func flushMockDocuments(ctx context.Context, store mongovector.Store, emb *mockEmbedder) error {
 	docs := make([]schema.Document, 0, len(emb.docs))
 	for _, doc := range emb.docs {
 		docs = append(docs, doc)

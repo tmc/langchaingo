@@ -1,4 +1,4 @@
-package milvus
+package milvus_test
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/vectorstores"
+	"github.com/tmc/langchaingo/vectorstores/milvus"
 )
 
 // createOpenAIEmbedder creates an OpenAI embedder with httprr support for testing.
@@ -47,7 +48,7 @@ func createOpenAIEmbedder(t *testing.T) (llms.Model, *embeddings.EmbedderImpl) {
 	return llms.Model(llm), e
 }
 
-func getNewStore(t *testing.T, opts ...Option) (Store, error) {
+func getNewStore(t *testing.T, opts ...milvus.Option) (milvus.Store, error) {
 	t.Helper()
 	testctr.SkipIfDockerNotAvailable(t)
 
@@ -76,13 +77,13 @@ func getNewStore(t *testing.T, opts ...Option) (Store, error) {
 	}
 	idx, err := entity.NewIndexAUTOINDEX(entity.L2)
 	if err != nil {
-		return Store{}, err
+		return milvus.Store{}, err
 	}
 	opts = append(
 		opts,
-		WithEmbedder(e),
-		WithIndex(idx))
-	return New(
+		milvus.WithEmbedder(e),
+		milvus.WithIndex(idx))
+	return milvus.New(
 		ctx,
 		config,
 		opts...,
@@ -95,7 +96,7 @@ func TestMilvusConnection(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping Milvus connection test in short mode")
 	}
-	storer, err := getNewStore(t, WithDropOld(), WithCollectionName("test"))
+	storer, err := getNewStore(t, milvus.WithDropOld(), milvus.WithCollectionName("test"))
 	require.NoError(t, err)
 
 	data := []schema.Document{
