@@ -73,9 +73,20 @@ func (c StuffDocuments) GetMemory() schema.Memory {
 	return memory.NewSimple()
 }
 
-// GetInputKeys returns the expected input keys, by default "input_documents".
+// GetInputKeys returns the document input and any external inputs required by the LLM chain.
 func (c StuffDocuments) GetInputKeys() []string {
-	return []string{c.InputKey}
+	inputKeys := []string{c.InputKey}
+	internalKeys := map[string]bool{c.InputKey: true, c.DocumentVariableName: true}
+	for _, key := range c.LLMChain.GetMemory().MemoryVariables(context.Background()) {
+		internalKeys[key] = true
+	}
+	for _, key := range c.LLMChain.GetInputKeys() {
+		if !internalKeys[key] {
+			inputKeys = append(inputKeys, key)
+			internalKeys[key] = true
+		}
+	}
+	return inputKeys
 }
 
 // GetOutputKeys returns the output keys the chain will return.
