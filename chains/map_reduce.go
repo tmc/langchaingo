@@ -144,15 +144,17 @@ func (c MapReduceDocuments) copyInputValuesWithoutInputKey(inputValues map[strin
 
 func (c MapReduceDocuments) GetInputKeys() []string {
 	inputKeys := map[string]bool{c.InputKey: true}
+	llmInput := c.getInputVariable(c.LLMChainInputVariableName, c.LLMChain.GetInputKeys())
 	for _, key := range c.LLMChain.GetInputKeys() {
-		if key == c.LLMChainInputVariableName {
+		if key == llmInput {
 			continue
 		}
 		inputKeys[key] = true
 	}
 
+	reduceInput := c.getInputVariable(c.ReduceDocumentVariableName, c.ReduceChain.GetInputKeys())
 	for _, key := range c.ReduceChain.GetInputKeys() {
-		if key == c.ReduceDocumentVariableName {
+		if key == reduceInput {
 			continue
 		}
 		inputKeys[key] = true
