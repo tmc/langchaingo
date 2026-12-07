@@ -315,9 +315,20 @@ func WithJSONMode() CallOption {
 
 // WithMetadata will add an option to set metadata to include in the request.
 // The meaning of this field is specific to the backend in use.
+// Keys are merged into any existing metadata so earlier options that store
+// configuration in Metadata (such as WithThinking or WithPromptCaching) are
+// preserved regardless of option order.
 func WithMetadata(metadata map[string]interface{}) CallOption {
 	return func(o *CallOptions) {
-		o.Metadata = metadata
+		if len(metadata) == 0 {
+			return
+		}
+		if o.Metadata == nil {
+			o.Metadata = make(map[string]interface{}, len(metadata))
+		}
+		for k, v := range metadata {
+			o.Metadata[k] = v
+		}
 	}
 }
 
