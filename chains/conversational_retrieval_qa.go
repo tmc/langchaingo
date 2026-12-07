@@ -108,7 +108,7 @@ func (c ConversationalRetrievalQA) Call(ctx context.Context, values map[string]a
 		chatHistoryStr = bufferStr
 	}
 
-	question, err := c.getQuestion(ctx, query, chatHistoryStr)
+	question, err := c.getQuestion(ctx, query, chatHistoryStr, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +164,7 @@ func (c ConversationalRetrievalQA) getQuestion(
 	ctx context.Context,
 	question string,
 	chatHistoryStr string,
+	options ...ChainCallOption,
 ) (string, error) {
 	if len(chatHistoryStr) == 0 {
 		return question, nil
@@ -176,6 +177,7 @@ func (c ConversationalRetrievalQA) getQuestion(
 			"chat_history": chatHistoryStr,
 			"question":     question,
 		},
+		options...,
 	)
 	if err != nil {
 		return "", err
