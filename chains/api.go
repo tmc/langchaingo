@@ -138,7 +138,9 @@ func (a APIChain) runRequest(
 ) (string, error) {
 	var bodyReader io.Reader
 
-	if body != nil || method == http.MethodPost || method == http.MethodPut {
+	// POST and PUT keep their existing JSON body even when the model omits it.
+	hasUpdateBody := len(body) > 0 && (method == http.MethodPatch || method == http.MethodDelete)
+	if method == http.MethodPost || method == http.MethodPut || hasUpdateBody {
 		bodyBytes, err := json.Marshal(body)
 		if err != nil {
 			return "", err

@@ -115,15 +115,45 @@ func (r apiBodyTransport) Do(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("updated"))}, nil
 }
 func TestAPIChainRequestBodyMethods(t *testing.T) {
-	for _, method := range []string{http.MethodPatch, http.MethodDelete, http.MethodPost, http.MethodPut} {
-		t.Run(method, func(t *testing.T) {
-			request, err := json.Marshal(map[string]any{"method": method, "url": "https://api.example.test/item/1", "body": map[string]string{"name": "updated"}})
+	const payload = `{"name":"updated"}`
+	tests := []struct {
+		name   string
+		method string
+		body   string
+		want   string
+	}{
+		{name: "get omitted", method: http.MethodGet},
+		{name: "get null", method: http.MethodGet, body: "null"},
+		{name: "get empty", method: http.MethodGet, body: "{}"},
+		{name: "get populated", method: http.MethodGet, body: payload},
+		{name: "head empty", method: http.MethodHead, body: "{}"},
+		{name: "head populated", method: http.MethodHead, body: payload},
+		{name: "options populated", method: http.MethodOptions, body: payload},
+		{name: "patch populated", method: http.MethodPatch, body: payload, want: payload},
+		{name: "patch omitted", method: http.MethodPatch},
+		{name: "patch empty", method: http.MethodPatch, body: "{}"},
+		{name: "delete populated", method: http.MethodDelete, body: payload, want: payload},
+		{name: "delete empty", method: http.MethodDelete, body: "{}"},
+		{name: "post populated", method: http.MethodPost, body: payload, want: payload},
+		{name: "post omitted", method: http.MethodPost, want: "null"},
+		{name: "put populated", method: http.MethodPut, body: payload, want: payload},
+		{name: "put empty", method: http.MethodPut, body: "{}", want: "{}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]any{"method": tc.method, "url": "https://api.example.test/item/1"}
+			if tc.body != "" {
+				fields["body"] = json.RawMessage(tc.body)
+			}
+			request, err := json.Marshal(fields)
 			if err != nil {
 				t.Fatal(err)
 			}
 			model := fake.NewFakeLLM([]string{string(request), "done"})
-			chain := NewAPIChain(model, apiBodyTransport{t, method, `{"name":"updated"}`})
-			output, err := Call(context.Background(), chain, map[string]any{"input": "update item", "api_docs": "Supports PATCH, DELETE, POST and PUT with a JSON body"})
+			chain := NewAPIChain(model, apiBodyTransport{t, tc.method, tc.want})
+			output, err := Call(context.Background(), chain, map[string]any{
+				"input": "process item", "api_docs": "Item API",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
