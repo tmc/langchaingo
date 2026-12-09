@@ -2,11 +2,14 @@ package chains
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/tmc/langchaingo/internal/httprr"
+	"github.com/tmc/langchaingo/llms/fake"
 	"github.com/tmc/langchaingo/llms/openai"
 )
 
@@ -87,5 +90,76 @@ func TestAPI(t *testing.T) {
 	}
 	if !strings.Contains(answer, "Munich") {
 		t.Fatalf("Expected result to contain the keyword 'Munich'")
+	}
+}
+
+type apiBodyTransport struct {
+	t      *testing.T
+	method string
+	body   string
+}
+
+func (r apiBodyTransport) Do(req *http.Request) (*http.Response, error) {
+	r.t.Helper()
+	var data []byte
+	if req.Body != nil {
+		var err error
+		data, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if req.Method != r.method || string(data) != r.body {
+		r.t.Errorf("request = %s %q, want %s %q", req.Method, data, r.method, r.body)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("updated"))}, nil
+}
+func TestAPIChainRequestBodyMethods(t *testing.T) {
+	const payload = `{"name":"updated"}`
+	tests := []struct {
+		name   string
+		method string
+		body   string
+		want   string
+	}{
+		{name: "get omitted", method: http.MethodGet},
+		{name: "get null", method: http.MethodGet, body: "null"},
+		{name: "get empty", method: http.MethodGet, body: "{}"},
+		{name: "get populated", method: http.MethodGet, body: payload},
+		{name: "head empty", method: http.MethodHead, body: "{}"},
+		{name: "head populated", method: http.MethodHead, body: payload},
+		{name: "options populated", method: http.MethodOptions, body: payload},
+		{name: "patch populated", method: http.MethodPatch, body: payload, want: payload},
+		{name: "patch omitted", method: http.MethodPatch},
+		{name: "patch empty", method: http.MethodPatch, body: "{}"},
+		{name: "delete populated", method: http.MethodDelete, body: payload, want: payload},
+		{name: "delete empty", method: http.MethodDelete, body: "{}"},
+		{name: "post populated", method: http.MethodPost, body: payload, want: payload},
+		{name: "post omitted", method: http.MethodPost, want: "null"},
+		{name: "put populated", method: http.MethodPut, body: payload, want: payload},
+		{name: "put empty", method: http.MethodPut, body: "{}", want: "{}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]any{"method": tc.method, "url": "https://api.example.test/item/1"}
+			if tc.body != "" {
+				fields["body"] = json.RawMessage(tc.body)
+			}
+			request, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := fake.NewFakeLLM([]string{string(request), "done"})
+			chain := NewAPIChain(model, apiBodyTransport{t, tc.method, tc.want})
+			output, err := Call(context.Background(), chain, map[string]any{
+				"input": "process item", "api_docs": "Item API",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output["answer"] != "done" {
+				t.Errorf("answer = %v", output["answer"])
+			}
+		})
 	}
 }
