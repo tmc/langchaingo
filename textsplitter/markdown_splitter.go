@@ -187,9 +187,10 @@ func (mc *markdownContext) clone(startAt, endAt int) *markdownContext {
 		endAt:  len(subTokens),
 		tokens: subTokens,
 
-		hTitle:          mc.hTitle,
-		hTitleStack:     mc.hTitleStack,
-		hTitlePrepended: mc.hTitlePrepended,
+		hTitle:                 mc.hTitle,
+		hTitleStack:            mc.hTitleStack,
+		hTitlePrepended:        mc.hTitlePrepended,
+		hTitlePrependHierarchy: mc.hTitlePrependHierarchy,
 
 		orderedList: mc.orderedList,
 		bulletList:  mc.bulletList,
@@ -199,6 +200,10 @@ func (mc *markdownContext) clone(startAt, endAt int) *markdownContext {
 		chunkSize:      mc.chunkSize,
 		chunkOverlap:   mc.chunkOverlap,
 		secondSplitter: mc.secondSplitter,
+
+		renderCodeBlocks: mc.renderCodeBlocks,
+		useInlineContent: mc.useInlineContent,
+		joinTableRows:    mc.joinTableRows,
 
 		lenFunc: mc.lenFunc,
 	}
@@ -327,6 +332,7 @@ func (mc *markdownContext) onMDList() {
 
 	// split list item with recursive
 	tempMD := mc.clone(mc.startAt, endAt-1)
+	tempMD.hTitle = ""
 	tempChunk := tempMD.splitText()
 	for _, chunk := range tempChunk {
 		if tempMD.indentLevel > 1 {
@@ -348,17 +354,33 @@ func (mc *markdownContext) onMDListItem() {
 
 	mc.startAt++
 
-	for mc.startAt < endAt-1 {
+	firstParagraph := true
+	for mc.startAt < endAt {
 		nextToken := mc.tokens[mc.startAt]
 		switch nextToken.(type) {
 		case *markdown.ParagraphOpen:
-			mc.onMDListItemParagraph()
+			if firstParagraph {
+				mc.onMDListItemParagraph()
+				firstParagraph = false
+			} else {
+				mc.onMDParagraph()
+			}
 		case *markdown.BulletListOpen:
 			mc.onMDBulletList()
 		case *markdown.OrderedListOpen:
 			mc.onMDOrderedList()
+		case *markdown.Fence:
+			mc.onMDFence()
+		case *markdown.CodeBlock:
+			mc.onMDCodeBlock()
+		case *markdown.BlockquoteOpen:
+			mc.onMDQuote()
+		case *markdown.TableOpen:
+			mc.onMDTable()
+		case *markdown.Hr:
+			mc.onMDHr()
 		default:
-			mc.startAt++
+			mc.startAt = indexOfCloseTag(mc.tokens, mc.startAt) + 1
 		}
 	}
 
