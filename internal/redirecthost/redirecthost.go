@@ -28,7 +28,7 @@ func Within(initial, dest *url.URL) bool {
 
 // Downgrade reports whether initial uses HTTPS and dest does not.
 func Downgrade(initial, dest *url.URL) bool {
-	return initial.Scheme == "https" && dest.Scheme != "https"
+	return strings.EqualFold(initial.Scheme, "https") && !strings.EqualFold(dest.Scheme, "https")
 }
 
 // Keep reports whether credentials sent to initial may be sent to dest:

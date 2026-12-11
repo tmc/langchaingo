@@ -203,3 +203,17 @@ func TestCheckRedirectClient(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckRedirectEmptyVia(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Ocp-Apim-Subscription-Key", "secret")
+	if err := CheckRedirect(req, nil); err != nil {
+		t.Fatalf("CheckRedirect(req, nil) = %v, want nil", err)
+	}
+	if got := req.Header.Get("Ocp-Apim-Subscription-Key"); got != "secret" {
+		t.Fatalf("header = %q, want %q", got, "secret")
+	}
+}

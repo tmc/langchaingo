@@ -22,9 +22,10 @@ import (
 // access_token; net/http sets it on every redirect except one from HTTPS
 // to HTTP.
 var credentialHeaders = []string{
-	"Api-Key",        // Azure OpenAI, Azure AI Search, Qdrant
-	"X-Api-Key",      // Anthropic, Zapier NLA
-	"X-Goog-Api-Key", // Google AI
+	"Api-Key",                   // Azure OpenAI, Azure AI Search, Qdrant
+	"Ocp-Apim-Subscription-Key", // Azure API Management
+	"X-Api-Key",                 // Anthropic, Zapier NLA
+	"X-Goog-Api-Key",            // Google AI
 	"Authorization",
 	"Proxy-Authorization",
 	"Www-Authenticate",
@@ -71,6 +72,9 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 // net/http copies headers from the initial request on every hop,
 // so the whole chain must be checked, not only the last hop.
 func dropCredentials(req *http.Request, via []*http.Request) bool {
+	if len(via) == 0 {
+		return false
+	}
 	initial := via[0].URL
 	for _, r := range via[1:] {
 		if !redirecthost.Keep(initial, r.URL) {
