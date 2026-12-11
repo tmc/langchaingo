@@ -41,14 +41,16 @@ func NewMongoDBChatMessageHistory(ctx context.Context, options ...ChatMessageHis
 		return nil, err
 	}
 
-	client, err := mongodb.NewClient(ctx, h.url)
-	if err != nil {
-		return nil, err
+	if h.client == nil {
+		client, err := mongodb.NewClient(ctx, h.url)
+		if err != nil {
+			return nil, err
+		}
+
+		h.client = client
 	}
 
-	h.client = client
-
-	h.collection = client.Database(h.databaseName).Collection(h.collectionName)
+	h.collection = h.client.Database(h.databaseName).Collection(h.collectionName)
 	// create session id index
 	if _, err := h.collection.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: mongoSessionIDKey, Value: 1}}}); err != nil {
 		return nil, err
