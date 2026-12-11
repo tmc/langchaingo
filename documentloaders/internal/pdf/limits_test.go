@@ -449,3 +449,75 @@ func TestGetPlainTextLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamFilterChainLimit(t *testing.T) {
+	filters := make(array, 9)
+	for i := range filters {
+		filters[i] = name("ASCII85Decode")
+	}
+	v := streamValue("hello")
+	s := v.data.(stream)
+	s.hdr["Filter"] = filters
+	v.data = s
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = v.Reader()
+	}()
+	if recovered == nil || !strings.Contains(fmt.Sprint(recovered), "stream filters") {
+		t.Fatalf("Reader() with 9 filters recovered = %v, want stream filters error", recovered)
+	}
+}
+
+func TestCMapReplacementLimit(t *testing.T) {
+	bigRepl := strings.Repeat("0041", 32) // 64+ bytes after hex decode (128 hex chars = 64 bytes -> make 66 bytes)
+	bigRepl += "0041"
+	cmapSrc := "1 begincodespacerange\n<00> <ff>\nendcodespacerange\n" +
+		"1 beginbfchar\n<41> <" + bigRepl + ">\nendbfchar\n"
+	v := streamValue(cmapSrc)
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = readCmap(v)
+	}()
+	if recovered == nil || !strings.Contains(fmt.Sprint(recovered), "CMap replacement") {
+		t.Fatalf("readCmap with oversized replacement recovered = %v, want CMap replacement error", recovered)
+	}
+}
+
+func TestInterpretDictAndDefLimits(t *testing.T) {
+	t.Run("nested dicts", func(t *testing.T) {
+		var sb strings.Builder
+		for i := 0; i < 65; i++ {
+			sb.WriteString("0 dict begin ")
+		}
+		v := streamValue(sb.String())
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			Interpret(v, func(*Stack, string) {})
+		}()
+		if recovered == nil || !strings.Contains(fmt.Sprint(recovered), "nested dictionaries") {
+			t.Fatalf("Interpret with 65 dicts recovered = %v, want nested dictionaries error", recovered)
+		}
+	})
+
+	t.Run("too many defs", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString("0 dict begin ")
+		for i := 0; i < 4097; i++ {
+			sb.WriteString("/k 1 def ")
+		}
+		v := streamValue(sb.String())
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			Interpret(v, func(*Stack, string) {})
+		}()
+		if recovered == nil || !strings.Contains(fmt.Sprint(recovered), "dictionary definitions") {
+			t.Fatalf("Interpret with 4097 defs recovered = %v, want dictionary definitions error", recovered)
+		}
+	})
+}

@@ -401,7 +401,7 @@ func readCmap(toUnicode Value) *cmap {
 			}
 			for i := 0; i < n; i++ {
 				hi, lo := stk.Pop().RawString(), stk.Pop().RawString()
-				if len(lo) == 0 || len(lo) != len(hi) {
+				if len(lo) == 0 || len(lo) > 4 || len(lo) != len(hi) {
 					if DebugOn {
 						println("bad codespace range")
 					}
@@ -421,8 +421,12 @@ func readCmap(toUnicode Value) *cmap {
 				ok = false
 				return
 			}
+			const maxCMapReplacementLen = 64
 			for i := 0; i < n; i++ {
 				repl, orig := stk.Pop().RawString(), stk.Pop().RawString()
+				if len(repl) > maxCMapReplacementLen {
+					panic(fmt.Errorf("malformed PDF: CMap replacement longer than %d bytes", maxCMapReplacementLen))
+				}
 				m.bfchar = append(m.bfchar, bfchar{orig, repl})
 			}
 		case "beginbfrange":
@@ -435,8 +439,21 @@ func readCmap(toUnicode Value) *cmap {
 				ok = false
 				return
 			}
+			const maxCMapRangeReplacementLen = 64
 			for i := 0; i < n; i++ {
 				dst, srcHi, srcLo := stk.Pop(), stk.Pop().RawString(), stk.Pop().RawString()
+				switch dst.Kind() {
+				case String:
+					if len(dst.RawString()) > maxCMapRangeReplacementLen {
+						panic(fmt.Errorf("malformed PDF: CMap replacement longer than %d bytes", maxCMapRangeReplacementLen))
+					}
+				case Array:
+					for j := 0; j < dst.Len(); j++ {
+						if elem := dst.Index(j); elem.Kind() == String && len(elem.RawString()) > maxCMapRangeReplacementLen {
+							panic(fmt.Errorf("malformed PDF: CMap replacement longer than %d bytes", maxCMapRangeReplacementLen))
+						}
+					}
+				}
 				m.bfrange = append(m.bfrange, bfrange{srcLo, srcHi, dst})
 			}
 		case "defineresource":

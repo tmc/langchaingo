@@ -941,16 +941,20 @@ func (v Value) Reader() io.ReadCloser {
 	}
 	filter := v.Key("Filter")
 	param := v.Key("DecodeParms")
+	const maxFilterChain = 8
 	switch filter.Kind() {
 	default:
 		panic(fmt.Errorf("unsupported filter %v", filter))
 	case Null:
 		// ok
 	case Name:
-		rd = applyFilter(rd, filter.Name(), param)
+		rd = &streamLimitReader{r: applyFilter(rd, filter.Name(), param), n: maxStreamLength}
 	case Array:
+		if filter.Len() > maxFilterChain {
+			panic(fmt.Errorf("malformed PDF: more than %d stream filters", maxFilterChain))
+		}
 		for i := 0; i < filter.Len(); i++ {
-			rd = applyFilter(rd, filter.Index(i).Name(), param.Index(i))
+			rd = &streamLimitReader{r: applyFilter(rd, filter.Index(i).Name(), param.Index(i)), n: maxStreamLength}
 		}
 	}
 	rd = &streamLimitReader{r: rd, n: maxStreamLength}

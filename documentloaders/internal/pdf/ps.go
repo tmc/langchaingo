@@ -56,8 +56,13 @@ func Interpret(strm Value, do func(stk *Stack, op string)) {
 	b.allowEOF = true
 	b.allowObjptr = false
 	b.allowStream = false
+	const (
+		maxInterpretDicts = 64
+		maxInterpretDefs  = 4096
+	)
 	var stk Stack
 	var dicts []dict
+	defs := 0
 Reading:
 	for {
 		// The operands on the stack, counting the elements of
@@ -102,6 +107,9 @@ Reading:
 				if d.Kind() != Dict {
 					panic("cannot begin non-dict")
 				}
+				if len(dicts) >= maxInterpretDicts {
+					panic(fmt.Errorf("malformed PDF: more than %d nested dictionaries", maxInterpretDicts))
+				}
 				dicts = append(dicts, d.data.(dict))
 				continue
 			case "end":
@@ -113,6 +121,10 @@ Reading:
 			case "def":
 				if len(dicts) <= 0 {
 					panic("def without open dict")
+				}
+				defs++
+				if defs > maxInterpretDefs {
+					panic(fmt.Errorf("malformed PDF: more than %d dictionary definitions", maxInterpretDefs))
 				}
 				val := stk.Pop()
 				key, ok := stk.Pop().data.(name)
