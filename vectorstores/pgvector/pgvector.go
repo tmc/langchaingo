@@ -343,7 +343,7 @@ func (s Store) buildSimilaritySearchQuery(
 	for _, k := range keys {
 		keyParam := len(args) + 1
 		valParam := len(args) + 2
-		whereQuerys = append(whereQuerys, fmt.Sprintf("(data.cmetadata ->> $%d) = $%d", keyParam, valParam))
+		whereQuerys = append(whereQuerys, fmt.Sprintf("(data.cmetadata ->> $%d::text) = $%d", keyParam, valParam))
 		args = append(args, k, fmt.Sprint(filter[k]))
 	}
 	whereQuery := strings.Join(whereQuerys, " AND ")
@@ -427,7 +427,7 @@ func (s Store) buildSearchQuery(
 	for _, k := range keys {
 		keyParam := len(args) + 1
 		valParam := len(args) + 2
-		whereQuerys = append(whereQuerys, fmt.Sprintf("(%s.cmetadata ->> $%d) = $%d", s.embeddingTableName, keyParam, valParam))
+		whereQuerys = append(whereQuerys, fmt.Sprintf("(%s.cmetadata ->> $%d::text) = $%d", s.embeddingTableName, keyParam, valParam))
 		args = append(args, k, fmt.Sprint(filter[k]))
 	}
 	whereQuery := strings.Join(whereQuerys, " AND ")

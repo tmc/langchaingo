@@ -98,7 +98,7 @@ func TestBuildSimilaritySearchQueryParameterizesFilters(t *testing.T) {
 		require.NotContains(t, query, "'1'='1")
 
 		require.Contains(t, query, "data.distance < 0.500000")
-		require.Contains(t, query, "(data.cmetadata ->> $5) = $6 AND (data.cmetadata ->> $7) = $8 AND (data.cmetadata ->> $9) = $10")
+		require.Contains(t, query, "(data.cmetadata ->> $5::text) = $6 AND (data.cmetadata ->> $7::text) = $8 AND (data.cmetadata ->> $9::text) = $10")
 		require.Equal(t, []any{
 			3, vec, 10, maliciousNS,
 			"alpha", "safe",
@@ -145,7 +145,7 @@ func TestBuildSearchQueryParameterizesFilters(t *testing.T) {
 		require.NotContains(t, query, "UNION SELECT")
 
 		require.Contains(t, query,
-			"(langchain_pg_embedding.cmetadata ->> $3) = $4 AND (langchain_pg_embedding.cmetadata ->> $5) = $6 AND (langchain_pg_embedding.cmetadata ->> $7) = $8")
+			"(langchain_pg_embedding.cmetadata ->> $3::text) = $4 AND (langchain_pg_embedding.cmetadata ->> $5::text) = $6 AND (langchain_pg_embedding.cmetadata ->> $7::text) = $8")
 		require.Equal(t, []any{
 			7, maliciousNS,
 			"a", "val",
