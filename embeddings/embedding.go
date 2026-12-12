@@ -2,6 +2,7 @@ package embeddings
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -114,7 +115,7 @@ func BatchedEmbed(ctx context.Context, embedder EmbedderClient, texts []string, 
 }
 
 const (
-	embeddingRetryAttempts = 5
+	embeddingRetryAttempts  = 5
 	embeddingRetryBaseDelay = 100 * time.Millisecond
 )
 
@@ -138,6 +139,9 @@ func createEmbeddingWithRetry(ctx context.Context, embedder EmbedderClient, batc
 		embeddings, err = embedder.CreateEmbedding(ctx, batch)
 		if err == nil {
 			return embeddings, nil
+		}
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
 		}
 	}
 

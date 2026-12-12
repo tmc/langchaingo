@@ -81,3 +81,19 @@ func TestBatchedEmbedRetriesTransientErrors(t *testing.T) {
 	assert.Equal(t, [][]float32{{0.1, 0.2}}, emb)
 	assert.Equal(t, 3, calls)
 }
+
+func TestBatchedEmbedStopsRetryOnContextCancel(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	client := EmbedderClientFunc(func(ctx context.Context, texts []string) ([][]float32, error) {
+		calls++
+		cancel()
+		return nil, ctx.Err()
+	})
+
+	_, err := BatchedEmbed(ctx, client, []string{"foo"}, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, calls)
+}
