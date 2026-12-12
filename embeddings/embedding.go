@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tmc/langchaingo/internal/sliceutil"
 )
@@ -102,7 +103,7 @@ func BatchedEmbed(ctx context.Context, embedder EmbedderClient, texts []string, 
 
 	emb := make([][]float32, 0, len(texts))
 	for _, batch := range batchedTexts {
-		curBatchEmbeddings, err := embedder.CreateEmbedding(ctx, batch)
+		curBatchEmbeddings, err := createEmbeddingWithRetry(ctx, embedder, batch)
 		if err != nil {
 			return nil, fmt.Errorf("error embedding batch: %w", err)
 		}
@@ -110,4 +111,35 @@ func BatchedEmbed(ctx context.Context, embedder EmbedderClient, texts []string, 
 	}
 
 	return emb, nil
+}
+
+const (
+	embeddingRetryAttempts = 5
+	embeddingRetryBaseDelay = 100 * time.Millisecond
+)
+
+// createEmbeddingWithRetry calls CreateEmbedding, retrying transient failures
+// (such as HTTP 429 rate limit responses) with exponential backoff.
+func createEmbeddingWithRetry(ctx context.Context, embedder EmbedderClient, batch []string) ([][]float32, error) {
+	var err error
+	for attempt := 0; attempt < embeddingRetryAttempts; attempt++ {
+		if attempt > 0 {
+			delay := embeddingRetryBaseDelay * time.Duration(1<<(attempt-1))
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		var embeddings [][]float32
+		embeddings, err = embedder.CreateEmbedding(ctx, batch)
+		if err == nil {
+			return embeddings, nil
+		}
+	}
+
+	return nil, err
 }

@@ -1,9 +1,12 @@
 package embeddings
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBatchTexts(t *testing.T) {
@@ -59,4 +62,22 @@ func TestBatchTexts(t *testing.T) {
 	for _, tc := range cases {
 		assert.Equal(t, tc.expected, BatchTexts(tc.texts, tc.batchSize))
 	}
+}
+
+func TestBatchedEmbedRetriesTransientErrors(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	client := EmbedderClientFunc(func(ctx context.Context, texts []string) ([][]float32, error) {
+		calls++
+		if calls < 3 {
+			return nil, errors.New("429: Rate limit reached")
+		}
+		return [][]float32{{0.1, 0.2}}, nil
+	})
+
+	emb, err := BatchedEmbed(context.Background(), client, []string{"foo"}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, [][]float32{{0.1, 0.2}}, emb)
+	assert.Equal(t, 3, calls)
 }
