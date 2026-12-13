@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -293,18 +294,62 @@ func (s Store) SimilaritySearch(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
+	dims := len(embedderData)
+	sql, args := s.buildSimilaritySearchQuery(
+		collectionName,
+		scoreThreshold,
+		filter,
+		dims,
+		pgvector.NewVector(embedderData),
+		numDocuments,
+	)
+	rows, err := s.conn.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	docs := make([]schema.Document, 0)
+	for rows.Next() {
+		doc := schema.Document{}
+		if err := rows.Scan(&doc.PageContent, &doc.Metadata, &doc.Score); err != nil {
+			return nil, err
+		}
+		docs = append(docs, doc)
+	}
+	return docs, rows.Err()
+}
+
+func (s Store) buildSimilaritySearchQuery(
+	collectionName string,
+	scoreThreshold float32,
+	filter map[string]any,
+	dims int,
+	embedding pgvector.Vector,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 4+2*len(filter))
+	args = append(args, dims, embedding, numDocuments, collectionName)
+
+	whereQuerys := make([]string, 0, len(filter)+1)
 	if scoreThreshold != 0 {
 		whereQuerys = append(whereQuerys, fmt.Sprintf("data.distance < %f", 1-scoreThreshold))
 	}
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("(data.cmetadata ->> '%s') = '%s'", k, v))
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		keyParam := len(args) + 1
+		valParam := len(args) + 2
+		whereQuerys = append(whereQuerys, fmt.Sprintf("(data.cmetadata ->> $%d::text) = $%d", keyParam, valParam))
+		args = append(args, k, fmt.Sprint(filter[k]))
 	}
 	whereQuery := strings.Join(whereQuerys, " AND ")
 	if len(whereQuery) == 0 {
 		whereQuery = "TRUE"
 	}
-	dims := len(embedderData)
 	sql := fmt.Sprintf(`WITH filtered_embedding_dims AS MATERIALIZED (
     SELECT
         *
@@ -325,28 +370,14 @@ FROM (
 		embedding <=> $2 AS distance
 	FROM
 		filtered_embedding_dims
-		JOIN %s ON filtered_embedding_dims.collection_id=%s.uuid WHERE %s.name='%s') AS data
+		JOIN %s ON filtered_embedding_dims.collection_id=%s.uuid WHERE %s.name=$4) AS data
 WHERE %s
 ORDER BY
 	data.distance
 LIMIT $3`, s.embeddingTableName,
-		s.collectionTableName, s.collectionTableName, s.collectionTableName, collectionName,
+		s.collectionTableName, s.collectionTableName, s.collectionTableName,
 		whereQuery)
-	rows, err := s.conn.Query(ctx, sql, dims, pgvector.NewVector(embedderData), numDocuments)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	docs := make([]schema.Document, 0)
-	for rows.Next() {
-		doc := schema.Document{}
-		if err := rows.Scan(&doc.PageContent, &doc.Metadata, &doc.Score); err != nil {
-			return nil, err
-		}
-		docs = append(docs, doc)
-	}
-	return docs, rows.Err()
+	return sql, args
 }
 
 //nolint:cyclop
@@ -361,24 +392,8 @@ func (s Store) Search(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("(%s.cmetadata ->> '%s') = '%s'", s.embeddingTableName, k, v))
-	}
-	whereQuery := strings.Join(whereQuerys, " AND ")
-	if len(whereQuery) == 0 {
-		whereQuery = "TRUE"
-	}
-	sql := fmt.Sprintf(`SELECT
-	%s.document,
-	%s.cmetadata
-FROM %s
-JOIN %s ON %s.collection_id=%s.uuid
-WHERE %s.name='%s' AND %s
-LIMIT $1`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
-		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName, collectionName,
-		whereQuery)
-	rows, err := s.conn.Query(ctx, sql, numDocuments)
+	sql, args := s.buildSearchQuery(collectionName, filter, numDocuments)
+	rows, err := s.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -393,6 +408,42 @@ LIMIT $1`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
 		docs = append(docs, doc)
 	}
 	return docs, rows.Err()
+}
+
+func (s Store) buildSearchQuery(
+	collectionName string,
+	filter map[string]any,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 2+2*len(filter))
+	args = append(args, numDocuments, collectionName)
+
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	whereQuerys := make([]string, 0, len(filter))
+	for _, k := range keys {
+		keyParam := len(args) + 1
+		valParam := len(args) + 2
+		whereQuerys = append(whereQuerys, fmt.Sprintf("(%s.cmetadata ->> $%d::text) = $%d", s.embeddingTableName, keyParam, valParam))
+		args = append(args, k, fmt.Sprint(filter[k]))
+	}
+	whereQuery := strings.Join(whereQuerys, " AND ")
+	if len(whereQuery) == 0 {
+		whereQuery = "TRUE"
+	}
+	sql := fmt.Sprintf(`SELECT
+	%s.document,
+	%s.cmetadata
+FROM %s
+JOIN %s ON %s.collection_id=%s.uuid
+WHERE %s.name=$2 AND %s
+LIMIT $1`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
+		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName,
+		whereQuery)
+	return sql, args
 }
 
 func (s Store) DropTables(ctx context.Context) error {
