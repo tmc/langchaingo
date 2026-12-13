@@ -3,6 +3,7 @@ package prompts
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tmc/langchaingo/llms"
@@ -35,14 +36,16 @@ type FewShotPrompt struct {
 	PartialVariables map[string]any
 	// String separator used to join the prefix, the examples, and suffix.
 	ExampleSeparator string
-	// The format of the prompt template. Options are: 'f-string', 'jinja2'.
+	// TemplateFormat is the syntax of Prefix and Suffix. The zero value means
+	// [TemplateFormatGoTemplate]. ExamplePrompt uses its own TemplateFormat.
 	TemplateFormat TemplateFormat
 	// Whether to try validating the template.
 	ValidateTemplate bool
 }
 
 // NewFewShotPrompt creates a new few-shot prompt with the given input. It returns error if there is no example, both
-// examples and exampleSelector are provided, or CheckValidTemplate returns err when ValidateTemplate is true.
+// examples and exampleSelector are provided, or, when validateTemplate is true, CheckValidTemplate returns an error
+// for prefix or suffix. Prefix and suffix are validated separately because they are rendered separately.
 func NewFewShotPrompt(examplePrompt PromptTemplate, examples []map[string]string, exampleSelector ExampleSelector,
 	prefix string, suffix string, input []string, partialInput map[string]interface{},
 	exampleSeparator string, templateFormat TemplateFormat, validateTemplate bool,
@@ -68,10 +71,12 @@ func NewFewShotPrompt(examplePrompt PromptTemplate, examples []map[string]string
 	}
 
 	if prompt.ValidateTemplate {
-		err := CheckValidTemplate(prompt.Prefix+prompt.Suffix, prompt.TemplateFormat, append(input,
-			getMapKeys(partialInput)...))
-		if err != nil {
-			return nil, fmt.Errorf("template validation failed: %w", err)
+		vars := append(slices.Clip(input), getMapKeys(partialInput)...)
+		if err := CheckValidTemplate(prompt.Prefix, prompt.templateFormat(), vars); err != nil {
+			return nil, fmt.Errorf("template validation failed: prefix: %w", err)
+		}
+		if err := CheckValidTemplate(prompt.Suffix, prompt.templateFormat(), vars); err != nil {
+			return nil, fmt.Errorf("template validation failed: suffix: %w", err)
 		}
 	}
 	return prompt, nil
@@ -142,12 +147,31 @@ func (p *FewShotPrompt) Format(values map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("formatting examples: %w", errors.Join(errs...))
 	}
 
-	template := p.AssemblePieces(exampleStrings)
-	result, err := defaultFormatterMapping[p.TemplateFormat](template, resolvedValues)
-	if err != nil {
-		return "", fmt.Errorf("rendering template: %w", err)
+	// Render prefix and suffix as templates, but never re-parse the already
+	// rendered examples: their content is data and may be attacker-controlled.
+	prefix, suffix := p.Prefix, p.Suffix
+	if prefix != "" {
+		if prefix, err = RenderTemplate(prefix, p.templateFormat(), resolvedValues); err != nil {
+			return "", fmt.Errorf("rendering prefix: %w", err)
+		}
 	}
-	return result, nil
+	if suffix != "" {
+		if suffix, err = RenderTemplate(suffix, p.templateFormat(), resolvedValues); err != nil {
+			return "", fmt.Errorf("rendering suffix: %w", err)
+		}
+	}
+	rendered := *p
+	rendered.Prefix, rendered.Suffix = prefix, suffix
+	return rendered.AssemblePieces(exampleStrings), nil
+}
+
+// templateFormat returns p.TemplateFormat, or [TemplateFormatGoTemplate]
+// if it is unset.
+func (p *FewShotPrompt) templateFormat() TemplateFormat {
+	if p.TemplateFormat == "" {
+		return TemplateFormatGoTemplate
+	}
+	return p.TemplateFormat
 }
 
 // AssemblePieces assembles the pieces of the few-shot prompt.
