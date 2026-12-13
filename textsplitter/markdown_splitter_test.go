@@ -627,3 +627,68 @@ func TestMarkdownHeaderTextSplitter_LenFunc(t *testing.T) {
 		assert.Equal(t, tc.expectedDocs, docs)
 	}
 }
+
+func TestMarkdownHeaderTextSplitter_ListItemNestedContent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ordered list with multiple paragraphs and fenced code blocks", func(t *testing.T) {
+		t.Parallel()
+
+		md := `## Installation Steps
+
+To install the application:
+
+1. Download the installer.
+2. Run the installation script:
+   ` + "```bash\n   ./install.sh\n   ```" + `
+3. Configure your settings in the config file.
+
+   For example, the following configuration sets up a basic server:
+
+   ` + "```json\n   {\n     \"port\": 8080\n   }\n   ```" + `
+4. Start the application.`
+
+		splitter := NewMarkdownTextSplitter(
+			WithChunkSize(1024),
+			WithChunkOverlap(0),
+			WithCodeBlocks(true),
+		)
+
+		chunks, err := splitter.SplitText(md)
+		require.NoError(t, err)
+		require.Len(t, chunks, 1)
+
+		expected := "## Installation Steps\n" +
+			"To install the application:\n" +
+			"1. Download the installer.\n" +
+			"2. Run the installation script:\n\n" +
+			"```bash\n./install.sh\n```\n\n" +
+			"3. Configure your settings in the config file.\n" +
+			"For example, the following configuration sets up a basic server:\n\n" +
+			"```json\n{\n  \"port\": 8080\n}\n```\n\n" +
+			"4. Start the application."
+		assert.Equal(t, expected, chunks[0])
+	})
+
+	t.Run("bullet list with continuation paragraph and code block disabled", func(t *testing.T) {
+		t.Parallel()
+
+		md := `- First item.
+
+  Continuation paragraph.
+
+  ` + "```go\n  fmt.Println(\"hello\")\n  ```" + `
+- Second item.`
+
+		splitter := NewMarkdownTextSplitter(
+			WithChunkSize(512),
+			WithChunkOverlap(0),
+			WithCodeBlocks(false),
+		)
+
+		chunks, err := splitter.SplitText(md)
+		require.NoError(t, err)
+		require.Len(t, chunks, 1)
+		assert.Equal(t, "- First item.\nContinuation paragraph.\n- Second item.", chunks[0])
+	})
+}
