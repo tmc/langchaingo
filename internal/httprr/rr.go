@@ -286,13 +286,14 @@ func open(file string, rt http.RoundTripper) (*RecordReplay, error) {
 }
 
 // Client returns an http.Client using rr as its transport.
+// It follows redirects like [httputil.DefaultClient].
 // It is a shorthand for:
 //
-//	return &http.Client{Transport: rr}
+//	return &http.Client{Transport: rr, CheckRedirect: httputil.CheckRedirect}
 //
 // For more complicated uses, use rr or the [RecordReplay.RoundTrip] method directly.
 func (rr *RecordReplay) Client() *http.Client {
-	return &http.Client{Transport: rr}
+	return &http.Client{Transport: rr, CheckRedirect: httputil.CheckRedirect}
 }
 
 // A Body is an [io.ReadCloser] used as an HTTP request body.

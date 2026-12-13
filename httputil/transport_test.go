@@ -3,6 +3,7 @@ package httputil
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -250,4 +251,45 @@ func TestApiKeyTransport_PreservesOtherParams(t *testing.T) {
 	assert.Equal(t, "bar", originalQuery.Get("foo"))
 	assert.Equal(t, "qux", originalQuery.Get("baz"))
 	assert.Empty(t, originalQuery.Get("key"))
+}
+
+// TestApiKeyTransportRedirect checks that the key query parameter follows a
+// redirect on the same host but not one from 127.0.0.1 to localhost.
+func TestApiKeyTransportRedirect(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		sameHost bool
+	}{
+		{"same host", true},
+		{"cross host", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *http.Request
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/end" {
+					host := r.Host
+					if !tt.sameHost {
+						host = "localhost:" + strings.Split(r.Host, ":")[1]
+					}
+					http.Redirect(w, r, "http://"+host+"/end", http.StatusTemporaryRedirect)
+					return
+				}
+				got = r
+			}))
+			defer srv.Close()
+
+			client := &http.Client{Transport: &ApiKeyTransport{APIKey: "secret"}}
+			resp, err := client.Get(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if got == nil {
+				t.Fatal("redirect not followed")
+			}
+			if kept := got.URL.Query().Get("key") != ""; kept != tt.sameHost {
+				t.Errorf("key kept = %v, want %v", kept, tt.sameHost)
+			}
+		})
+	}
 }
