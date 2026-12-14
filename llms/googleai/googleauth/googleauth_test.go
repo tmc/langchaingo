@@ -88,17 +88,10 @@ func TestServiceAccountTokenSourceFromJSON_RejectsMalformed(t *testing.T) {
 	}
 }
 
-// TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs
-// confirms the helper refuses an external_account document, so the caller never
-// receives a token source that would fetch the document's URLs.
-//
-// The fetch in the external account flow is lazy: it happens when the token
-// source is used, not when the credentials are parsed. A test that only checked
-// "no request was made" could therefore pass for the wrong reason, because
-// nothing ever drove a fetch. The positive control closes that gap: it shows
-// the same document, parsed by the unrestricted Google loader and then used,
-// does reach the configured URL. The restricted helper returns an error
-// instead, so there is no token source to use and the URL stays unreachable.
+// TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs checks
+// the helper refuses an external_account document. The fetch is lazy, so a bare
+// "no request made" check would pass even without the restriction; the positive
+// control proves the URL is reachable, which makes the refusal meaningful.
 func TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs(t *testing.T) {
 	countingServer := func(t *testing.T) (string, *atomic.Int32) {
 		t.Helper()
@@ -129,10 +122,8 @@ func TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs(t *
 		return blob
 	}
 
-	// Positive control: prove the canary can fire. The unrestricted loader
-	// accepts the document and, when the token source is used, fetches the
-	// credential_source URL. The 500 the server returns fails Token(), but the
-	// request still counts.
+	// Positive control: the unrestricted loader reaches the URL when the token
+	// source is used (the 500 fails Token(), but the request still counts).
 	t.Run("unrestricted loader reaches the URL when used", func(t *testing.T) {
 		base, requests := countingServer(t)
 		creds, err := google.CredentialsFromJSON(context.Background(), externalAccountJSON(t, base), CloudPlatformScope)
@@ -147,8 +138,7 @@ func TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs(t *
 		}
 	})
 
-	// The helper rejects the same document before returning a token source, so
-	// the caller is left with nothing that could reach the URL.
+	// The helper refuses before returning a token source.
 	t.Run("restricted helper refuses before any contact", func(t *testing.T) {
 		base, requests := countingServer(t)
 		ts, err := ServiceAccountTokenSourceFromJSON(context.Background(), externalAccountJSON(t, base))
