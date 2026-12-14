@@ -122,13 +122,19 @@ func TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs(t *
 		return blob
 	}
 
-	// Positive control: the unrestricted loader reaches the URL when the token
-	// source is used (the 500 fails Token(), but the request still counts).
-	t.Run("unrestricted loader reaches the URL when used", func(t *testing.T) {
+	// Positive control: loaded as the external_account type it actually is, the
+	// document yields a token source that reaches the URL when used (the 500
+	// fails Token(), but the request still counts).
+	t.Run("external_account loader reaches the URL when used", func(t *testing.T) {
 		base, requests := countingServer(t)
-		creds, err := google.CredentialsFromJSON(context.Background(), externalAccountJSON(t, base), CloudPlatformScope)
+		creds, err := google.CredentialsFromJSONWithTypeAndParams(
+			context.Background(),
+			externalAccountJSON(t, base),
+			google.ExternalAccount,
+			google.CredentialsParams{Scopes: []string{CloudPlatformScope}},
+		)
 		if err != nil {
-			t.Fatalf("unrestricted loader rejected the document at parse time: %v", err)
+			t.Fatalf("external_account loader rejected the document at parse time: %v", err)
 		}
 		if _, err := creds.TokenSource.Token(); err == nil {
 			t.Fatal("expected the stub server's 500 to fail the token fetch")
