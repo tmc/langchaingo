@@ -81,12 +81,12 @@ func (m *ConversationBuffer) SaveContext(
 	if err != nil {
 		return err
 	}
-	err = m.ChatHistory.AddUserMessage(ctx, userInputValue)
+	aiOutputValue, err := GetInputValue(outputValues, m.OutputKey)
 	if err != nil {
 		return err
 	}
 
-	aiOutputValue, err := GetInputValue(outputValues, m.OutputKey)
+	err = m.ChatHistory.AddUserMessage(ctx, userInputValue)
 	if err != nil {
 		return err
 	}

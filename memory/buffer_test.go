@@ -30,6 +30,25 @@ func TestBufferMemory(t *testing.T) {
 	assert.Equal(t, expected2, result2)
 }
 
+func TestBufferMemoryRetryAfterInvalidOutput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := NewConversationBuffer(WithOutputKey("answer"))
+	input := map[string]any{"question": "hello"}
+
+	err := m.SaveContext(ctx, input, map[string]any{"other": "ignored"})
+	require.ErrorIs(t, err, ErrInvalidInputValues)
+	history, err := m.LoadMemoryVariables(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, history["history"])
+
+	err = m.SaveContext(ctx, input, map[string]any{"answer": "hi"})
+	require.NoError(t, err)
+	history, err = m.LoadMemoryVariables(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Human: hello\nAI: hi", history["history"])
+}
+
 func TestBufferMemoryReturnMessage(t *testing.T) {
 	ctx := context.Background()
 	t.Parallel()
