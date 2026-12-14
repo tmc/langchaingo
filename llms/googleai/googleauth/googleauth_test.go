@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/oauth2/google"
 )
 
 func serviceAccountKeyJSON(t *testing.T) []byte {
@@ -87,34 +89,77 @@ func TestServiceAccountTokenSourceFromJSON_RejectsMalformed(t *testing.T) {
 }
 
 // TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs
-// confirms a rejected external_account document is refused before any of its
-// URLs are contacted: the credential type is checked before the credential is
-// constructed, so neither token_url nor credential_source is fetched.
+// confirms the helper refuses an external_account document, so the caller never
+// receives a token source that would fetch the document's URLs.
+//
+// The fetch in the external account flow is lazy: it happens when the token
+// source is used, not when the credentials are parsed. A test that only checked
+// "no request was made" could therefore pass for the wrong reason, because
+// nothing ever drove a fetch. The positive control closes that gap: it shows
+// the same document, parsed by the unrestricted Google loader and then used,
+// does reach the configured URL. The restricted helper returns an error
+// instead, so there is no token source to use and the URL stays unreachable.
 func TestServiceAccountTokenSourceFromJSON_DoesNotContactExternalAccountURLs(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
+	countingServer := func(t *testing.T) (string, *atomic.Int32) {
+		t.Helper()
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL, &requests
+	}
 
-	blob, err := json.Marshal(map[string]any{
-		"type":               "external_account",
-		"audience":           "//iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/x/providers/x",
-		"subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-		"token_url":          srv.URL + "/token",
-		"credential_source": map[string]any{
-			"url":    srv.URL + "/source",
-			"format": map[string]string{"type": "text"},
-		},
+	externalAccountJSON := func(t *testing.T, base string) []byte {
+		t.Helper()
+		blob, err := json.Marshal(map[string]any{
+			"type":               "external_account",
+			"audience":           "//iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/x/providers/x",
+			"subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+			"token_url":          base + "/token",
+			"credential_source": map[string]any{
+				"url":    base + "/source",
+				"format": map[string]string{"type": "text"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blob
+	}
+
+	// Positive control: prove the canary can fire. The unrestricted loader
+	// accepts the document and, when the token source is used, fetches the
+	// credential_source URL. The 500 the server returns fails Token(), but the
+	// request still counts.
+	t.Run("unrestricted loader reaches the URL when used", func(t *testing.T) {
+		base, requests := countingServer(t)
+		creds, err := google.CredentialsFromJSON(context.Background(), externalAccountJSON(t, base), CloudPlatformScope)
+		if err != nil {
+			t.Fatalf("unrestricted loader rejected the document at parse time: %v", err)
+		}
+		if _, err := creds.TokenSource.Token(); err == nil {
+			t.Fatal("expected the stub server's 500 to fail the token fetch")
+		}
+		if requests.Load() == 0 {
+			t.Fatal("positive control made no request: the test cannot detect a contact, so the assertion below would be meaningless")
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ServiceAccountTokenSourceFromJSON(context.Background(), blob); err == nil {
-		t.Fatal("expected external_account credentials to be rejected")
-	}
-	if n := requests.Load(); n != 0 {
-		t.Fatalf("external_account credentials reached a URL: %d request(s)", n)
-	}
+
+	// The helper rejects the same document before returning a token source, so
+	// the caller is left with nothing that could reach the URL.
+	t.Run("restricted helper refuses before any contact", func(t *testing.T) {
+		base, requests := countingServer(t)
+		ts, err := ServiceAccountTokenSourceFromJSON(context.Background(), externalAccountJSON(t, base))
+		if err == nil {
+			t.Fatal("expected external_account credentials to be rejected")
+		}
+		if ts != nil {
+			t.Fatal("expected a nil token source on rejection")
+		}
+		if n := requests.Load(); n != 0 {
+			t.Fatalf("external_account credentials reached a URL: %d request(s)", n)
+		}
+	})
 }
