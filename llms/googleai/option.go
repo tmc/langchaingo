@@ -111,7 +111,7 @@ func WithCredentialsFile(credentialsFile string) Option {
 
 // WithTokenSource authenticates API calls with a caller-supplied OAuth2 token
 // source. Prefer it, together with
-// [github.com/tmc/langchaingo/llms/googleauth.ServiceAccountTokenSourceFromJSON],
+// [github.com/tmc/langchaingo/llms/googleai/googleauth.ServiceAccountTokenSourceFromJSON],
 // when the credentials originate from an untrusted source.
 func WithTokenSource(ts oauth2.TokenSource) Option {
 	return func(opts *Options) {
