@@ -11,8 +11,6 @@ import (
 	"log"
 	"os"
 	"strings"
-
-	"golang.org/x/tools/go/ast/astutil"
 )
 
 func main() {
@@ -24,8 +22,7 @@ func main() {
 
 	file.Name.Name = "vertex"
 
-	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
-		n := c.Node()
+	ast.Inspect(file, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.ImportSpec:
 			rewriteImport(x)

@@ -36,7 +36,10 @@ func (r *parser) parse() error {
 			continue
 		}
 
-		tmp = r.scanToRightCurlyBracket()
+		tmp, err = r.scanToRightCurlyBracket()
+		if err != nil {
+			return err
+		}
 		valName := strings.TrimSpace(string(tmp))
 		if valName == "" {
 			return ErrEmptyExpression
@@ -81,7 +84,7 @@ func (r *parser) scanToLeftCurlyBracket() (bool, []rune, error) {
 	return false, res, nil
 }
 
-func (r *parser) scanToRightCurlyBracket() []rune {
+func (r *parser) scanToRightCurlyBracket() ([]rune, error) {
 	var res []rune
 	for r.hasMore() {
 		s := r.get()
@@ -92,9 +95,9 @@ func (r *parser) scanToRightCurlyBracket() []rune {
 			continue
 		}
 		r.idx++
-		break
+		return res, nil
 	}
-	return res
+	return nil, ErrLeftBracketNotClosed
 }
 
 func (r *parser) hasMore() bool {

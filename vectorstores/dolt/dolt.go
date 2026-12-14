@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	// required for mysql driver used by Dolt.
@@ -293,18 +294,6 @@ func (s Store) SimilaritySearch(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
-	if scoreThreshold != 0 {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("data.distance < %f", 1-scoreThreshold))
-	}
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(data.cmetadata, '$.%s')) = '%s'", k, v))
-	}
-	whereQuery := strings.Join(whereQuerys, " AND ")
-	if len(whereQuery) == 0 {
-		whereQuery = "TRUE"
-	}
-
 	dims := len(embedderData)
 
 	jsonEmbedding, err := json.Marshal(embedderData)
@@ -312,27 +301,9 @@ func (s Store) SimilaritySearch(
 		return nil, err
 	}
 
-	// Dolt currently only supports euclidean squared vector distance
-	sql := fmt.Sprintf(`SELECT
-    data.document,
-    data.cmetadata,
-    (1 - data.distance) AS score
-FROM
-(
-    SELECT
-        f.*,
-        VEC_DISTANCE(f.embedding, ?) AS distance
-    FROM
-        (SELECT * FROM %s WHERE JSON_LENGTH(embedding) = ?) AS f
-        JOIN %s AS t ON f.collection_id = t.uuid
-    WHERE
-        t.name = '%s'
-) AS data WHERE %s
-ORDER BY
-    data.distance
-    LIMIT ?`, s.embeddingTableName, s.collectionTableName, databaseName, whereQuery)
+	sql, args := s.buildSimilaritySearchQuery(databaseName, scoreThreshold, filter, jsonEmbedding, dims, numDocuments)
 
-	rows, err := s.db.QueryContext(ctx, sql, jsonEmbedding, dims, numDocuments)
+	rows, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +335,58 @@ ORDER BY
 	return docs, rows.Err()
 }
 
+func (s Store) buildSimilaritySearchQuery(
+	databaseName string,
+	scoreThreshold float32,
+	filter map[string]any,
+	jsonEmbedding []byte,
+	dims int,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 4+2*len(filter))
+	args = append(args, jsonEmbedding, dims, databaseName)
+
+	whereQuerys := make([]string, 0, len(filter)+1)
+	if scoreThreshold != 0 {
+		whereQuerys = append(whereQuerys, fmt.Sprintf("data.distance < %f", 1-scoreThreshold))
+	}
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		whereQuerys = append(whereQuerys, "JSON_UNQUOTE(JSON_EXTRACT(data.cmetadata, ?)) = ?")
+		args = append(args, jsonMemberPath(k), fmt.Sprint(filter[k]))
+	}
+	whereQuery := strings.Join(whereQuerys, " AND ")
+	if len(whereQuery) == 0 {
+		whereQuery = "TRUE"
+	}
+	args = append(args, numDocuments)
+
+	// Dolt currently only supports euclidean squared vector distance
+	sql := fmt.Sprintf(`SELECT
+    data.document,
+    data.cmetadata,
+    (1 - data.distance) AS score
+FROM
+(
+    SELECT
+        f.*,
+        VEC_DISTANCE(f.embedding, ?) AS distance
+    FROM
+        (SELECT * FROM %s WHERE JSON_LENGTH(embedding) = ?) AS f
+        JOIN %s AS t ON f.collection_id = t.uuid
+    WHERE
+        t.name = ?
+) AS data WHERE %s
+ORDER BY
+    data.distance
+    LIMIT ?`, s.embeddingTableName, s.collectionTableName, whereQuery)
+	return sql, args
+}
+
 //nolint:cyclop
 func (s Store) Search(
 	ctx context.Context,
@@ -376,24 +399,8 @@ func (s Store) Search(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(%s.cmetadata, '$.%s')) = '%s'", s.embeddingTableName, k, v))
-	}
-	whereQuery := strings.Join(whereQuerys, " AND ")
-	if len(whereQuery) == 0 {
-		whereQuery = "TRUE"
-	}
-	sql := fmt.Sprintf(`SELECT
-	%s.document,
-	%s.cmetadata
-FROM %s
-JOIN %s ON %s.collection_id=%s.uuid
-WHERE %s.name='%s' AND %s
-LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
-		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName, databaseName,
-		whereQuery)
-	rows, err := s.db.QueryContext(ctx, sql, numDocuments)
+	sql, args := s.buildSearchQuery(databaseName, filter, numDocuments)
+	rows, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +425,42 @@ LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
 		docs = append(docs, doc)
 	}
 	return docs, rows.Err()
+}
+
+func (s Store) buildSearchQuery(
+	databaseName string,
+	filter map[string]any,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 2+2*len(filter))
+	args = append(args, databaseName)
+
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	whereQuerys := make([]string, 0, len(filter))
+	for _, k := range keys {
+		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(%s.cmetadata, ?)) = ?", s.embeddingTableName))
+		args = append(args, jsonMemberPath(k), fmt.Sprint(filter[k]))
+	}
+	whereQuery := strings.Join(whereQuerys, " AND ")
+	if len(whereQuery) == 0 {
+		whereQuery = "TRUE"
+	}
+	args = append(args, numDocuments)
+
+	sql := fmt.Sprintf(`SELECT
+	%s.document,
+	%s.cmetadata
+FROM %s
+JOIN %s ON %s.collection_id=%s.uuid
+WHERE %s.name=? AND %s
+LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
+		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName,
+		whereQuery)
+	return sql, args
 }
 
 func (s Store) DropTables(ctx context.Context) error {
@@ -515,4 +558,12 @@ func (s Store) deduplicate(
 	}
 
 	return filtered
+}
+
+// jsonMemberPath builds a MySQL/Dolt JSON path referencing a literal top-level
+// object member, quoting the key as a JSON string so special characters
+// (spaces, dots, quotes, wildcards like "*") cannot alter path semantics.
+func jsonMemberPath(key string) string {
+	b, _ := json.Marshal(key)
+	return "$." + string(b)
 }

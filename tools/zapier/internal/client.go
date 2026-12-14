@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+
+	"github.com/tmc/langchaingo/httputil"
 )
 
 type listResponse struct {
@@ -35,15 +37,17 @@ const (
 
 // Client for interacting with Zapier NLA API.
 type Client struct {
-	client  *http.Client
-	baseURL string
+	client      *http.Client
+	baseURL     string
+	apiKey      string
+	accessToken string
 }
 
 // Transport RoundTripper for Zapier NLA API which adds on Correct Headers.
+// It does not add credentials: the Client sets them on each request, so that
+// they are dropped when a redirect leaves the Zapier host.
 type Transport struct {
 	RoundTripper http.RoundTripper
-	apiKey       string
-	accessToken  string
 	UserAgent    string
 }
 
@@ -107,12 +111,13 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		client: &http.Client{
 			Transport: &Transport{
 				RoundTripper: http.DefaultTransport,
-				apiKey:       opts.APIKey,
-				accessToken:  opts.AccessToken,
 				UserAgent:    opts.UserAgent,
 			},
+			CheckRedirect: httputil.CheckRedirect,
 		},
-		baseURL: opts.ZapierNLABaseURL,
+		baseURL:     opts.ZapierNLABaseURL,
+		apiKey:      opts.APIKey,
+		accessToken: opts.AccessToken,
 	}, nil
 }
 
@@ -143,6 +148,7 @@ func (c *Client) List(ctx context.Context) ([]ListResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.setAuth(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -188,6 +194,7 @@ func (c *Client) Execute(
 	if err != nil {
 		return "", err
 	}
+	c.setAuth(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -254,16 +261,17 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.RoundTripper.RoundTrip(req)
 }
 
-func (t *Transport) createAuthHeader(req *http.Request) {
-	if t.accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+t.accessToken)
+// setAuth sets the credential header on req.
+// The access token takes precedence over the API key.
+func (c *Client) setAuth(req *http.Request) {
+	if c.accessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.accessToken)
 	} else {
-		req.Header.Set("X-API-Key", t.apiKey)
+		req.Header.Set("X-API-Key", c.apiKey)
 	}
 }
 
 func (t *Transport) createHeaders(req *http.Request) {
-	t.createAuthHeader(req)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", t.UserAgent)

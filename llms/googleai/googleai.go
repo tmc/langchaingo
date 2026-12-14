@@ -58,12 +58,6 @@ func (g *GoogleAI) GenerateContent(
 		opt(&opts)
 	}
 
-	// Update the tracked model if it was overridden
-	effectiveModel := opts.Model
-	if effectiveModel != "" && effectiveModel != g.model {
-		g.model = effectiveModel
-	}
-
 	model := g.client.GenerativeModel(opts.Model)
 	model.SetCandidateCount(int32(opts.CandidateCount))
 	model.SetMaxOutputTokens(int32(opts.MaxTokens))

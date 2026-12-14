@@ -85,11 +85,13 @@ func mustGetDoltExec(t *testing.T) string {
 			return
 		}
 		de, err := exec.LookPath(doltCommand)
-		if err != nil {
-			t.Skip("Dolt binary not available")
+		if err == nil {
+			doltExec = de
 		}
-		doltExec = de
 	})
+	if doltExec == "" {
+		t.Skip("Dolt binary not available")
+	}
 	return doltExec
 }
 

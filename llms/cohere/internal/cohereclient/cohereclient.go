@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/cohere-ai/tokenizer"
 	"github.com/tmc/langchaingo/httputil"
 )
 
@@ -23,7 +22,6 @@ type Client struct {
 	baseURL    string
 	model      string
 	httpClient Doer
-	encoder    *tokenizer.Encoder
 }
 
 type Option func(*Client) error
@@ -43,17 +41,11 @@ func WithHTTPClient(client Doer) Option {
 }
 
 func New(token string, baseURL string, model string, opts ...Option) (*Client, error) {
-	encoder, err := tokenizer.NewFromPrebuilt("coheretext-50k")
-	if err != nil {
-		return nil, fmt.Errorf("create tokenizer: %w", err)
-	}
-
 	c := &Client{
 		token:      token,
 		baseURL:    baseURL,
 		model:      model,
 		httpClient: httputil.DefaultClient,
-		encoder:    encoder,
 	}
 
 	for _, opt := range opts {

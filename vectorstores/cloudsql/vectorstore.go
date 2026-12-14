@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/google/uuid"
@@ -117,6 +118,8 @@ func (vs *VectorStore) generateAddDocumentsQuery(id, content, embedding string, 
 	// Construct metadata column names if present
 	metadataColNames := ""
 	if len(vs.metadataColumns) > 0 {
+		// Removing dedicated columns from the JSON payload must not change the caller's map.
+		metadata = maps.Clone(metadata)
 		metadataColNames = ", " + strings.Join(vs.metadataColumns, ", ")
 	}
 

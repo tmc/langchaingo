@@ -110,19 +110,32 @@ func NewError(code ErrorCode, provider, message string) *Error {
 	}
 }
 
-// WithCause adds an underlying error cause.
-func (e *Error) WithCause(cause error) *Error {
-	e.Cause = cause
-	return e
+func (e *Error) clone() *Error {
+	cp := *e
+	if e.Details != nil {
+		cp.Details = make(map[string]interface{}, len(e.Details))
+		for k, v := range e.Details {
+			cp.Details[k] = v
+		}
+	}
+	return &cp
 }
 
-// WithDetail adds a detail to the error.
+// WithCause returns a copy of e with the underlying error cause set.
+func (e *Error) WithCause(cause error) *Error {
+	cp := e.clone()
+	cp.Cause = cause
+	return cp
+}
+
+// WithDetail returns a copy of e with the given detail key and value added.
 func (e *Error) WithDetail(key string, value interface{}) *Error {
-	if e.Details == nil {
-		e.Details = make(map[string]interface{})
+	cp := e.clone()
+	if cp.Details == nil {
+		cp.Details = make(map[string]interface{})
 	}
-	e.Details[key] = value
-	return e
+	cp.Details[key] = value
+	return cp
 }
 
 // IsAuthenticationError returns true if the error is an authentication error.

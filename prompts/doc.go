@@ -124,9 +124,14 @@
 //			{"question": "What is 2+2?", "answer": "4"},
 //			{"question": "What is 3+3?", "answer": "6"},
 //		},
-//		Suffix: "\nQ: {{.question}}\nA:",
-//		InputVariables: []string{"question"},
+//		ExampleSeparator: "\n\n",
+//		Suffix:           "Q: {{.question}}\nA:",
+//		InputVariables:   []string{"question"},
 //	}
+//
+// FewShotPrompt renders only Prefix and Suffix as templates. Formatted
+// examples are inserted as plain text, so template syntax in example
+// data appears literally in the output.
 //
 // # Performance Considerations
 //

@@ -23,20 +23,17 @@ var _ Handler = &AgentFinalStreamHandler{}
 
 // NewFinalStreamHandler creates a new instance of the AgentFinalStreamHandler struct.
 //
-// It accepts a variadic number of strings as keywords. If any keywords are provided,
-// the DefaultKeywords variable is updated with the provided keywords.
-//
-// DefaultKeywords is map of the agents final out prefix keywords.
-//
-// The function returns a pointer to the created AgentFinalStreamHandler struct.
+// It accepts a variadic number of strings as keywords. If no keywords are provided,
+// a copy of DefaultKeywords is used.
 func NewFinalStreamHandler(keywords ...string) *AgentFinalStreamHandler {
-	if len(keywords) > 0 {
-		DefaultKeywords = keywords
+	kw := keywords
+	if len(kw) == 0 {
+		kw = append([]string(nil), DefaultKeywords...)
 	}
 
 	return &AgentFinalStreamHandler{
 		egress:   make(chan []byte),
-		Keywords: DefaultKeywords,
+		Keywords: kw,
 	}
 }
 
@@ -87,7 +84,7 @@ func (handler *AgentFinalStreamHandler) HandleStreamingFunc(_ context.Context, c
 	}
 
 	// Check for keywords
-	for _, k := range DefaultKeywords {
+	for _, k := range handler.Keywords {
 		if strings.Contains(handler.LastTokens, k) {
 			handler.KeywordDetected = true
 			detectedKeyword = k

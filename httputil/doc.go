@@ -24,6 +24,13 @@
 //
 //	resp, err := httputil.DefaultClient.Get("https://api.example.com/data")
 //
+// DefaultClient follows redirects using CheckRedirect, which drops API
+// credential headers such as Api-Key and X-Api-Key, and the Referer header,
+// when a redirect leaves the original host, as net/http does for
+// Authorization. On a redirect from HTTPS to HTTP it drops them, together
+// with Authorization and Cookie, even on the same host. Clients built from a
+// custom http.Client should set CheckRedirect to httputil.CheckRedirect.
+//
 // # Logging and Debugging
 //
 // For development and debugging, the package provides logging clients:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -204,57 +205,82 @@ func TestClient_ExecuteWithError(t *testing.T) {
 	require.NoError(t, err) // The current implementation doesn't check HTTP status codes
 }
 
-func TestTransport_RoundTrip(t *testing.T) {
+func TestClientAuth(t *testing.T) {
 	tests := []struct {
 		name       string
-		transport  *Transport
+		opts       ClientOptions
 		expectAuth string
 		expectKey  string
 	}{
 		{
-			name: "with API key",
-			transport: &Transport{
-				RoundTripper: http.DefaultTransport,
-				apiKey:       "test-api-key",
-				UserAgent:    "TestAgent/1.0",
-			},
-			expectAuth: "",
-			expectKey:  "test-api-key",
+			name:      "with API key",
+			opts:      ClientOptions{APIKey: "test-api-key", UserAgent: "TestAgent/1.0"},
+			expectKey: "test-api-key",
 		},
 		{
-			name: "with access token",
-			transport: &Transport{
-				RoundTripper: http.DefaultTransport,
-				accessToken:  "test-token",
-				UserAgent:    "TestAgent/1.0",
-			},
+			name:       "with access token",
+			opts:       ClientOptions{AccessToken: "test-token", UserAgent: "TestAgent/1.0"},
 			expectAuth: "Bearer test-token",
-			expectKey:  "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tt.expectAuth != "" {
-					assert.Equal(t, tt.expectAuth, r.Header.Get("Authorization"))
-				}
-				if tt.expectKey != "" {
-					assert.Equal(t, tt.expectKey, r.Header.Get("X-API-Key"))
-				}
+				assert.Equal(t, tt.expectAuth, r.Header.Get("Authorization"))
+				assert.Equal(t, tt.expectKey, r.Header.Get("X-API-Key"))
 				assert.Equal(t, "TestAgent/1.0", r.Header.Get("User-Agent"))
-				w.WriteHeader(http.StatusOK)
+				w.Write([]byte("{}"))
 			}))
 			defer server.Close()
 
-			client := &http.Client{Transport: tt.transport}
-			req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+			tt.opts.ZapierNLABaseURL = server.URL
+			client, err := NewClient(tt.opts)
 			require.NoError(t, err)
+			_, err = client.List(context.Background())
+			require.NoError(t, err)
+		})
+	}
+}
 
-			resp, err := client.Do(req)
+// TestClientRedirect checks that the credential headers follow a redirect
+// on the same host but not one from 127.0.0.1 to localhost.
+func TestClientRedirect(t *testing.T) {
+	tests := []struct {
+		name     string
+		opts     ClientOptions
+		header   string
+		sameHost bool
+	}{
+		{"api key same host", ClientOptions{APIKey: "secret"}, "X-API-Key", true},
+		{"api key cross host", ClientOptions{APIKey: "secret"}, "X-API-Key", false},
+		{"access token same host", ClientOptions{AccessToken: "secret"}, "Authorization", true},
+		{"access token cross host", ClientOptions{AccessToken: "secret"}, "Authorization", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/end" {
+					host := r.Host
+					if !tt.sameHost {
+						host = "localhost:" + strings.Split(r.Host, ":")[1]
+					}
+					http.Redirect(w, r, "http://"+host+"/end", http.StatusFound)
+					return
+				}
+				got = r.Header.Clone()
+				w.Write([]byte("{}"))
+			}))
+			defer server.Close()
+
+			tt.opts.ZapierNLABaseURL = server.URL
+			client, err := NewClient(tt.opts)
 			require.NoError(t, err)
-			defer resp.Body.Close()
-			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			_, err = client.List(context.Background())
+			require.NoError(t, err)
+			require.NotNil(t, got, "redirect not followed")
+			assert.Equal(t, tt.sameHost, got.Get(tt.header) != "", "%s kept", tt.header)
 		})
 	}
 }
