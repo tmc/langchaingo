@@ -7,6 +7,7 @@ import (
 
 	"cloud.google.com/go/vertexai/genai"
 	"github.com/tmc/langchaingo/llms"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 )
@@ -103,6 +104,21 @@ func WithCredentialsFile(credentialsFile string) Option {
 			return
 		}
 		opts.ClientOptions = append(opts.ClientOptions, option.WithCredentialsFile(credentialsFile)) //nolint:staticcheck // documented: trusted credentials only
+		opts.auth = authCredentials
+		opts.apiKey = ""
+	}
+}
+
+// WithTokenSource authenticates API calls with a caller-supplied OAuth2 token
+// source. Prefer it, together with
+// [github.com/tmc/langchaingo/llms/googleauth.ServiceAccountTokenSourceFromJSON],
+// when the credentials originate from an untrusted source.
+func WithTokenSource(ts oauth2.TokenSource) Option {
+	return func(opts *Options) {
+		if ts == nil {
+			return
+		}
+		opts.ClientOptions = append(opts.ClientOptions, option.WithTokenSource(ts))
 		opts.auth = authCredentials
 		opts.apiKey = ""
 	}
