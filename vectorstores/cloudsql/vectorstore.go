@@ -14,6 +14,7 @@ import (
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/util/cloudsqlutil"
 	"github.com/tmc/langchaingo/vectorstores"
+	"github.com/tmc/langchaingo/vectorstores/internal/pgfilter"
 )
 
 const (
@@ -115,52 +116,46 @@ func (vs *VectorStore) AddDocuments(ctx context.Context, docs []schema.Document,
 }
 
 func (vs *VectorStore) generateAddDocumentsQuery(id, content, embedding string, metadata map[string]any) (string, []any, error) {
-	// Construct metadata column names if present
-	metadataColNames := ""
 	if len(vs.metadataColumns) > 0 {
 		// Removing dedicated columns from the JSON payload must not change the caller's map.
 		metadata = maps.Clone(metadata)
-		metadataColNames = ", " + strings.Join(vs.metadataColumns, ", ")
 	}
-
-	if vs.metadataJSONColumn != "" {
-		metadataColNames += ", " + vs.metadataJSONColumn
-	}
-
-	insertStmt := fmt.Sprintf(`INSERT INTO %q.%q (%s, %s, %s%s)`,
-		vs.schemaName, vs.tableName, vs.idColumn, vs.contentColumn, vs.embeddingColumn, metadataColNames)
-	valuesStmt := "VALUES ($1, $2, $3"
+	columns := []string{vs.idColumn, vs.contentColumn, vs.embeddingColumn}
+	placeholders := "$1, $2, $3"
 	values := []any{id, content, embedding}
 
-	// Add metadata
 	for _, metadataColumn := range vs.metadataColumns {
+		columns = append(columns, pgx.Identifier{metadataColumn}.Sanitize())
 		if val, ok := metadata[metadataColumn]; ok {
-			valuesStmt += fmt.Sprintf(", $%d", len(values)+1)
+			placeholders += fmt.Sprintf(", $%d", len(values)+1)
 			values = append(values, val)
 			delete(metadata, metadataColumn)
 		} else {
-			valuesStmt += ", NULL"
+			placeholders += ", NULL"
 		}
 	}
-	// Add JSON column and/or close statement
 	if vs.metadataJSONColumn != "" {
-		valuesStmt += fmt.Sprintf(", $%d", len(values)+1)
+		columns = append(columns, pgx.Identifier{vs.metadataJSONColumn}.Sanitize())
+		placeholders += fmt.Sprintf(", $%d", len(values)+1)
 		metadataJSON, err := json.Marshal(metadata)
 		if err != nil {
 			return "", nil, fmt.Errorf("failed to transform metadata to json: %w", err)
 		}
-		values = append(values, metadataJSON)
+		values = append(values, json.RawMessage(metadataJSON))
 	}
-	valuesStmt += ")"
-	query := insertStmt + valuesStmt
+	query := fmt.Sprintf(`INSERT INTO %q.%q (%s) VALUES (%s)`,
+		vs.schemaName, vs.tableName, strings.Join(columns, ", "), placeholders)
 	return query, values, nil
 }
 
-// SimilaritySearch performs a similarity search on the database using the
-// query vector.
+// SimilaritySearch returns documents nearest to the query vector.
+// Use [vectorstores.WithFilters] to limit the search by metadata.
 func (vs *VectorStore) SimilaritySearch(ctx context.Context, query string, _ int, options ...vectorstores.Option) ([]schema.Document, error) {
 	opts := applyOpts(options...)
-	var documents []schema.Document
+	where, args, err := pgfilter.Where(opts.Filters, vs.metadataColumns, vs.metadataJSONColumn, vs.k)
+	if err != nil {
+		return nil, err
+	}
 	embedding, err := vs.embedder.EmbedQuery(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed embed query: %w", err)
@@ -168,35 +163,25 @@ func (vs *VectorStore) SimilaritySearch(ctx context.Context, query string, _ int
 	operator := vs.distanceStrategy.operator()
 	searchFunction := vs.distanceStrategy.similaritySearchFunction()
 
-	columns := []string{}
-	columns = append(columns, vs.contentColumn)
-	if vs.metadataJSONColumn != "" {
-		columns = append(columns, vs.metadataJSONColumn)
-	}
-	columnNames := strings.Join(columns, `, `)
-	whereClause := ""
-	if opts.Filters != nil {
-		whereClause = fmt.Sprintf("WHERE %s", opts.Filters)
-	}
-	vector := pgvector.NewVector(embedding)
-	stmt := fmt.Sprintf(`
-        SELECT %s, %s(%s, '%s') AS distance FROM "%s"."%s" %s ORDER BY %s %s '%s' LIMIT $1::int;`,
-		columnNames, searchFunction, vs.embeddingColumn, vector.String(), vs.schemaName, vs.tableName,
-		whereClause, vs.embeddingColumn, operator, vector.String())
+	vector := pgvector.NewVector(embedding).String()
+	stmt := fmt.Sprintf(`SELECT %s, %s, %s(%s, '%s') AS distance
+		FROM "%s"."%s" %s ORDER BY %s %s '%s' LIMIT $1::int;`,
+		vs.contentColumn, pgfilter.Metadata(vs.metadataJSONColumn), searchFunction, vs.embeddingColumn, vector,
+		vs.schemaName, vs.tableName, where, vs.embeddingColumn, operator, vector)
 
-	results, err := vs.executeSQLQuery(ctx, stmt)
+	results, err := vs.executeSQLQuery(ctx, stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute sql query: %w", err)
 	}
-	documents, err = vs.processResultsToDocuments(results)
+	documents, err := vs.processResultsToDocuments(results)
 	if err != nil {
 		return nil, fmt.Errorf("failed to process Results to Documents with Scores: %w", err)
 	}
 	return documents, nil
 }
 
-func (vs *VectorStore) executeSQLQuery(ctx context.Context, stmt string) ([]SearchDocument, error) {
-	rows, err := vs.engine.Pool.Query(ctx, stmt, vs.k)
+func (vs *VectorStore) executeSQLQuery(ctx context.Context, stmt string, args ...any) ([]SearchDocument, error) {
+	rows, err := vs.engine.Pool.Query(ctx, stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute similar search query: %w", err)
 	}
