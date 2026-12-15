@@ -32,10 +32,18 @@ func WithScoreThreshold(scoreThreshold float32) Option {
 	}
 }
 
-// WithFilters searches can be limited based on metadata filters. Searches with  metadata
-// filters retrieve exactly the number of nearest-neighbors results that match the filters. In
-// most cases the search latency will be lower than unfiltered searches
-// See https://docs.pinecone.io/docs/metadata-filtering
+// WithFilters limits search results using provider-specific filters.
+//
+// Cloud SQL and AlloyDB accept a map[string]any of equality conditions.
+// All entries must match. Values may be strings, booleans, integers or
+// finite floating-point numbers. Configured metadata columns take precedence
+// over literal top-level JSON keys. With JSON storage disabled, all keys
+// must name configured metadata columns. A nil filter, an empty map and
+// a blank string all leave the search unfiltered.
+//
+// These two providers also accept a trusted SQL predicate without WHERE.
+// They use the string verbatim. Never build it from user input or model
+// output. Use the map form for externally supplied values.
 func WithFilters(filters any) Option {
 	return func(o *Options) {
 		o.Filters = filters
