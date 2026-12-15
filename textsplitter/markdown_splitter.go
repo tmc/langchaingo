@@ -83,11 +83,14 @@ func (sp MarkdownTextSplitter) SplitText(text string) ([]string, error) {
 
 	chunks := mc.splitText()
 
-	return chunks, nil
+	return chunks, mc.err
 }
 
 // markdownContext the helper.
 type markdownContext struct {
+	// err is the first error returned by the secondary splitter.
+	err error
+
 	// startAt represents the start position of the cursor in tokens
 	startAt int
 	// endAt represents the end position of the cursor in tokens
@@ -145,7 +148,7 @@ type markdownContext struct {
 //
 //nolint:cyclop
 func (mc *markdownContext) splitText() []string {
-	for idx := mc.startAt; idx < mc.endAt; {
+	for idx := mc.startAt; idx < mc.endAt && mc.err == nil; {
 		token := mc.tokens[idx]
 		switch token.(type) {
 		case *markdown.HeadingOpen:
@@ -176,6 +179,9 @@ func (mc *markdownContext) splitText() []string {
 
 	// apply the last chunk
 	mc.applyToChunks()
+	if mc.err != nil {
+		return nil
+	}
 
 	return mc.chunks
 }
@@ -283,6 +289,10 @@ func (mc *markdownContext) onMDQuote() {
 	tmpMC := mc.clone(mc.startAt+1, endAt-1)
 	tmpMC.hTitle = ""
 	chunks := tmpMC.splitText()
+	if tmpMC.err != nil {
+		mc.err = tmpMC.err
+		return
+	}
 
 	for _, chunk := range chunks {
 		mc.joinSnippet(formatWithIndent(chunk, "> "))
@@ -328,6 +338,10 @@ func (mc *markdownContext) onMDList() {
 	// split list item with recursive
 	tempMD := mc.clone(mc.startAt, endAt-1)
 	tempChunk := tempMD.splitText()
+	if tempMD.err != nil {
+		mc.err = tempMD.err
+		return
+	}
 	for _, chunk := range tempChunk {
 		if tempMD.indentLevel > 1 {
 			chunk = formatWithIndent(chunk, "  ")
@@ -348,7 +362,7 @@ func (mc *markdownContext) onMDListItem() {
 
 	mc.startAt++
 
-	for mc.startAt < endAt-1 {
+	for mc.startAt < endAt-1 && mc.err == nil {
 		nextToken := mc.tokens[mc.startAt]
 		switch nextToken.(type) {
 		case *markdown.ParagraphOpen:
@@ -635,6 +649,10 @@ func (mc *markdownContext) joinSnippet(snippet string) {
 
 // applyToChunks applies current snippet to chunks.
 func (mc *markdownContext) applyToChunks() {
+	if mc.err != nil {
+		return
+	}
+
 	defer func() {
 		mc.curSnippet = ""
 	}()
@@ -646,7 +664,10 @@ func (mc *markdownContext) applyToChunks() {
 			chunks = []string{mc.curSnippet}
 		} else {
 			// split current snippet to chunks
-			chunks, _ = mc.secondSplitter.SplitText(mc.curSnippet)
+			chunks, mc.err = mc.secondSplitter.SplitText(mc.curSnippet)
+			if mc.err != nil {
+				return
+			}
 		}
 	}
 
