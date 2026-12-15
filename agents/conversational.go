@@ -15,9 +15,8 @@ import (
 	"github.com/tmc/langchaingo/tools"
 )
 
-const (
-	_conversationalFinalAnswerAction = "AI:"
-)
+// Only a line prefix marks an answer. Tool arguments can contain text like "OpenAI:".
+var conversationalAnswerPrefix = regexp.MustCompile(`(?m)^[ \t]*AI:`)
 
 // ConversationalAgent is a struct that represents an agent responsible for deciding
 // what to do or give the final output if the task is finished given a set of inputs
@@ -138,12 +137,10 @@ func constructScratchPad(steps []schema.AgentStep) string {
 }
 
 func (a *ConversationalAgent) parseOutput(output string) ([]schema.AgentAction, *schema.AgentFinish, error) {
-	if strings.Contains(output, _conversationalFinalAnswerAction) {
-		splits := strings.Split(output, _conversationalFinalAnswerAction)
-
+	if marker := conversationalAnswerPrefix.FindStringIndex(output); marker != nil {
 		finishAction := &schema.AgentFinish{
 			ReturnValues: map[string]any{
-				a.OutputKey: splits[len(splits)-1],
+				a.OutputKey: output[marker[1]:],
 			},
 			Log: output,
 		}

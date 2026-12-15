@@ -70,3 +70,35 @@ func TestConversationalWithMemory(t *testing.T) {
 	require.Contains(t, res, "Bob")
 	t.Logf("Agent response: %s", res)
 }
+
+func TestConversationalToolInputContainingAnswerMarker(t *testing.T) {
+	t.Parallel()
+
+	agent := ConversationalAgent{OutputKey: "answer"}
+	for _, input := range []string{"OpenAI: API docs", "AI: research", "topics\nOpenAI: API docs"} {
+		output := "Thought: Do I need to use a tool? Yes\nAction: search\nAction Input: " + input
+		actions, finish, err := agent.parseOutput(output)
+		require.NoError(t, err)
+		require.Nil(t, finish, input)
+		require.Len(t, actions, 1)
+		require.Equal(t, "search", actions[0].Tool)
+		require.Equal(t, input, actions[0].ToolInput)
+		require.Equal(t, output, actions[0].Log)
+	}
+}
+
+func TestConversationalAnswerContainingMarker(t *testing.T) {
+	t.Parallel()
+
+	agent := ConversationalAgent{OutputKey: "answer"}
+	for _, prefix := range []string{"", "Thought: No\n", "Thought: No\r\n\t "} {
+		const answer = " OpenAI: API docs\nAI: research"
+		output := prefix + "AI:" + answer
+		actions, finish, err := agent.parseOutput(output)
+		require.NoError(t, err)
+		require.Empty(t, actions)
+		require.NotNil(t, finish)
+		require.Equal(t, answer, finish.ReturnValues["answer"])
+		require.Equal(t, output, finish.Log)
+	}
+}
