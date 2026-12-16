@@ -400,3 +400,40 @@ func Test_messagePayload_SystemSerialization(t *testing.T) {
 			`"system":[{"type":"text","text":"Big prefix","cache_control":{"type":"ephemeral","ttl":"1h"}}]`)
 	})
 }
+
+func Test_parseStreamingMessageResponse_keepsThinkingSignature(t *testing.T) {
+	t.Parallel()
+	events := []string{
+		`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"claude-test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Need the weather."}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3h"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Paris\"}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}`,
+		`{"type":"message_stop"}`,
+	}
+	var sb strings.Builder
+	for _, e := range events {
+		sb.WriteString("data: " + e + "\n\n")
+	}
+	response := createSSEResponse(sb.String())
+	defer response.Body.Close()
+
+	result, err := parseStreamingMessageResponse(context.Background(), response, &messagePayload{})
+	require.NoError(t, err)
+	require.Len(t, result.Content, 2)
+
+	thinking, ok := result.Content[0].(*ThinkingContent)
+	require.True(t, ok, "content[0] is %T", result.Content[0])
+	assert.Equal(t, "Need the weather.", thinking.Thinking)
+	// The signature must be sent back with the thinking block when the tool
+	// result is returned, otherwise the API rejects the follow-up request.
+	assert.Equal(t, "EqQBCgIYAhIM1gbcDa9GJwZA2b3h", thinking.Signature)
+
+	toolUse, ok := result.Content[1].(*ToolUseContent)
+	require.True(t, ok, "content[1] is %T", result.Content[1])
+	assert.Equal(t, map[string]any{"city": "Paris"}, toolUse.Input)
+}
