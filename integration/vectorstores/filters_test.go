@@ -69,6 +69,39 @@ func TestPostgresFilters(t *testing.T) {
 	}
 }
 
+// TestPostgresNumDocuments checks that the numDocuments argument, and so a
+// retriever's document count, overrides the store's default k.
+func TestPostgresNumDocuments(t *testing.T) {
+	dsn := os.Getenv("PGVECTOR_CONNECTION_STRING")
+	if dsn == "" {
+		t.Skip("set PGVECTOR_CONNECTION_STRING to run the PostgreSQL tests")
+	}
+	for _, provider := range []string{"cloudsql", "alloydb"} {
+		t.Run(provider, func(t *testing.T) {
+			cfg, err := pgxpool.ParseConfig(dsn)
+			require.NoError(t, err)
+			cfg.MaxConns = 1 // Keep the temporary table on a single connection.
+			pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+			require.NoError(t, err)
+			defer pool.Close()
+
+			// The store is created with k = 2.
+			store := filterStore(t, provider, pool, &fixedEmbedder{}, "langchain_metadata")
+			_, err = store.AddDocuments(t.Context(), filterDocs())
+			require.NoError(t, err)
+
+			for numDocuments, want := range map[int]int{0: 2, 1: 1, 3: 3} {
+				docs, err := store.SimilaritySearch(t.Context(), "query", numDocuments)
+				require.NoError(t, err)
+				require.Len(t, docs, want, "numDocuments %d", numDocuments)
+			}
+			docs, err := vectorstores.ToRetriever(store, 3).GetRelevantDocuments(t.Context(), "query")
+			require.NoError(t, err)
+			require.Len(t, docs, 3)
+		})
+	}
+}
+
 func filterStore(t *testing.T, provider string, pool *pgxpool.Pool, e embeddings.Embedder, column string) vectorstores.VectorStore {
 	t.Helper()
 	if provider == "cloudsql" {
