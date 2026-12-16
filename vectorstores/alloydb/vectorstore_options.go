@@ -63,7 +63,8 @@ func WithMetadataColumns(metadataColumns []string) VectorStoreOption {
 	}
 }
 
-// WithK sets the number of Documents to return from the VectorStore.
+// WithK sets the number of Documents to return from the VectorStore when
+// SimilaritySearch is called without a positive numDocuments.
 func WithK(k int) VectorStoreOption {
 	return func(v *VectorStore) {
 		v.k = k
