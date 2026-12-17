@@ -160,7 +160,7 @@ func WithStopWords(stopWords []string) ChainCallOption {
 	}
 }
 
-// WithThinking sets the thinking/reasoning configuration for an LLM call.
+// WithThinking will add an option to set the thinking/reasoning configuration for LLM.Call.
 func WithThinking(thinking *llms.ThinkingConfig) ChainCallOption {
 	return func(o *chainCallOption) {
 		o.Thinking = thinking
