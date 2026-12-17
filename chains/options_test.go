@@ -34,3 +34,29 @@ func TestGetLLMCallOptionsStreamingPresence(t *testing.T) {
 		})
 	}
 }
+
+func TestGetLLMCallOptionsThinking(t *testing.T) {
+	config := &llms.ThinkingConfig{Effort: llms.ThinkingEffortNone}
+
+	tests := []struct {
+		name    string
+		options []ChainCallOption
+		want    *llms.ThinkingConfig
+	}{
+		{name: "absent", want: nil},
+		{name: "explicit nil", options: []ChainCallOption{WithThinking(nil)}, want: nil},
+		{name: "with config", options: []ChainCallOption{WithThinking(config)}, want: config},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var opts llms.CallOptions
+			for _, option := range GetLLMCallOptions(test.options...) {
+				option(&opts)
+			}
+			stored := llms.GetThinkingConfig(&opts)
+			if stored != test.want {
+				t.Fatalf("thinking config: got %v, want %v", stored, test.want)
+			}
+		})
+	}
+}

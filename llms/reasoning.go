@@ -61,6 +61,7 @@ type ThinkingConfig struct {
 type ThinkingEffort string
 
 const (
+	ThinkingEffortNone   ThinkingEffort = "none"
 	ThinkingEffortLow    ThinkingEffort = "low"
 	ThinkingEffortMedium ThinkingEffort = "medium"
 	ThinkingEffortHigh   ThinkingEffort = "high"
