@@ -2,12 +2,27 @@ package documentloaders
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/tmc/langchaingo/documentloaders/internal/pdf"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/textsplitter"
 )
+
+// pdfLimits bounds a PDF document as a whole. The parser bounds each
+// object it reads, but a file can use the same objects many times over,
+// for example as the contents of every page.
+type pdfLimits struct {
+	pages     int // pages read
+	textBytes int // text extracted, across all pages
+}
+
+var defaultPDFLimits = pdfLimits{
+	pages:     1 << 14,
+	textBytes: 128 << 20,
+}
 
 // PDF loads text data from an io.Reader.
 type PDF struct {
@@ -51,9 +66,19 @@ func (p *PDF) getPassword() string {
 
 // Load reads from the io.Reader for the PDF data and returns the documents with the data and with
 // metadata attached of the page number and total number of pages of the PDF.
-func (p PDF) Load(_ context.Context) ([]schema.Document, error) {
+func (p PDF) Load(ctx context.Context) ([]schema.Document, error) {
+	return p.load(ctx, defaultPDFLimits)
+}
+
+func (p PDF) load(ctx context.Context, limits pdfLimits) (_ []schema.Document, err error) {
+	// The PDF parser reports malformed input by panicking.
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("malformed PDF: %v", e)
+		}
+	}()
+
 	var reader *pdf.Reader
-	var err error
 
 	if p.password != "" {
 		reader, err = pdf.NewReaderEncrypted(p.r, p.s, p.getPassword)
@@ -68,13 +93,25 @@ func (p PDF) Load(_ context.Context) ([]schema.Document, error) {
 	}
 
 	numPages := reader.NumPage()
+	if numPages > limits.pages {
+		return nil, fmt.Errorf("PDF has %d pages, more than %d", numPages, limits.pages)
+	}
 
 	docs := []schema.Document{}
 
 	// fonts to be used when getting plain text from pages
 	fonts := make(map[string]*pdf.Font)
+	textBytes := 0
 	for i := 1; i < numPages+1; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p := reader.Page(i)
+		// The page count is declared by the file, so it may name
+		// pages that are not there.
+		if p.V.IsNull() {
+			return nil, fmt.Errorf("malformed PDF: page %d of %d not found", i, numPages)
+		}
 		// add fonts to map
 		for _, name := range p.Fonts() {
 			// only add the font if we don't already have it
@@ -83,10 +120,14 @@ func (p PDF) Load(_ context.Context) ([]schema.Document, error) {
 				fonts[name] = &f
 			}
 		}
-		text, err := p.GetPlainText(fonts)
+		text, err := p.GetPlainTextLimit(fonts, limits.textBytes-textBytes)
+		if errors.Is(err, pdf.ErrTextLimit) {
+			return nil, fmt.Errorf("PDF text longer than %d bytes", limits.textBytes)
+		}
 		if err != nil {
 			return nil, err
 		}
+		textBytes += len(text)
 
 		// add the document to the doc list
 		docs = append(docs, schema.Document{

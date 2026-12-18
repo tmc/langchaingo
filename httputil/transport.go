@@ -2,6 +2,8 @@ package httputil
 
 import (
 	"net/http"
+
+	"github.com/tmc/langchaingo/internal/redirecthost"
 )
 
 var (
@@ -17,8 +19,10 @@ var (
 	// It uses [DefaultTransport] to automatically include proper User-Agent
 	// headers in all requests. This client is recommended for all LangChainGo
 	// HTTP operations unless custom transport behavior is required.
+	// It follows redirects using [CheckRedirect].
 	DefaultClient = &http.Client{
-		Transport: DefaultTransport,
+		Transport:     DefaultTransport,
+		CheckRedirect: CheckRedirect,
 	}
 )
 
@@ -59,7 +63,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // ApiKeyTransport is an [http.RoundTripper] that adds API keys to URL query parameters.
 // This is commonly used with Google APIs and other services that accept API keys
 // as query parameters. It wraps another RoundTripper and automatically adds
-// the API key if not already present in the request.
+// the API key if not already present in the request. It does not add the key
+// to a redirect that has left the host of the initial request or gone from
+// HTTPS to HTTP, following the rule [CheckRedirect] applies to credential
+// headers.
 //
 // This transport is particularly useful when working with client libraries that
 // don't properly set API keys when using custom HTTP clients, such as the
@@ -73,8 +80,9 @@ type ApiKeyTransport struct {
 }
 
 // RoundTrip implements the [http.RoundTripper] interface. It adds the API key
-// as a "key" query parameter if not already present, then delegates to the
-// underlying transport.
+// as a "key" query parameter if not already present and the request has not
+// been redirected away from the initial host or from HTTPS to HTTP, then
+// delegates to the underlying transport.
 func (t *ApiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	transport := t.Transport
 	if transport == nil {
@@ -84,7 +92,7 @@ func (t *ApiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Clone the request to avoid modifying the original
 	newReq := req.Clone(req.Context())
 	q := newReq.URL.Query()
-	if q.Get("key") == "" && t.APIKey != "" {
+	if q.Get("key") == "" && t.APIKey != "" && !redirecthost.Left(req) {
 		q.Set("key", t.APIKey)
 		newReq.URL.RawQuery = q.Encode()
 	}

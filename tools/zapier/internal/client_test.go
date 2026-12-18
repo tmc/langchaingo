@@ -48,7 +48,6 @@ func TestZapierClient_List(t *testing.T) {
 	// Replace transport with httprr
 	client.client.Transport = &Transport{
 		RoundTripper: rr,
-		apiKey:       apiKey,
 		UserAgent:    "LangChainGo/0.0.1",
 	}
 
@@ -84,7 +83,6 @@ func TestZapierClient_Execute(t *testing.T) {
 	// Replace transport with httprr
 	client.client.Transport = &Transport{
 		RoundTripper: rr,
-		apiKey:       apiKey,
 		UserAgent:    "LangChainGo/0.0.1",
 	}
 
@@ -128,7 +126,6 @@ func TestZapierClient_ExecuteAsString(t *testing.T) {
 	// Replace transport with httprr
 	client.client.Transport = &Transport{
 		RoundTripper: rr,
-		apiKey:       apiKey,
 		UserAgent:    "LangChainGo/0.0.1",
 	}
 
@@ -173,7 +170,6 @@ func TestZapierClient_WithAccessToken(t *testing.T) {
 	// Replace transport with httprr
 	client.client.Transport = &Transport{
 		RoundTripper: rr,
-		accessToken:  accessToken,
 		UserAgent:    "LangChainGo/0.0.1",
 	}
 

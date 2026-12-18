@@ -99,6 +99,12 @@ jobs:
           go-version-file: "go.mod"
           cache: true
           check-latest: false
+      - name: Get Go version
+        id: go-version
+        run: |
+          GO_VERSION=$(go version | awk '{print $3}' | sed 's/go//')
+          echo "Go version: $GO_VERSION"
+          echo "version=$GO_VERSION" >> $GITHUB_OUTPUT
       - name: Test with Race Detector
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

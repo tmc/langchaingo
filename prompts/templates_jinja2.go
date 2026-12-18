@@ -16,13 +16,31 @@ var (
 	secureGonjaEnvOnce sync.Once
 )
 
-// getSecureGonjaEnv returns a gonja environment that disables filesystem access.
+// unsafeGonjaFilters lists built-in gonja filters that bypass the template
+// loader to access the host filesystem directly or crash the process.
+var unsafeGonjaFilters = []string{ //nolint:gochecknoglobals
+	"file",
+	"fileset",
+	"panic",
+}
+
+// disableUnsafeGonjaFilters removes built-in filters that bypass the loader's
+// filesystem boundary or crash the process.
+func disableUnsafeGonjaFilters(env *gonja.Environment) {
+	for _, name := range unsafeGonjaFilters {
+		delete(*env.Filters, name)
+	}
+}
+
+// getSecureGonjaEnv returns a gonja environment that disables filesystem access
+// and unsafe built-in filters.
 // This is a singleton that gets initialized once with secure defaults.
 func getSecureGonjaEnv() *gonja.Environment {
 	secureGonjaEnvOnce.Do(func() {
 		cfg := config.NewConfig()
 		nilLoader := &loader.NilFSLoader{}
 		secureGonjaEnv = gonja.NewEnvironment(cfg, nilLoader)
+		disableUnsafeGonjaFilters(secureGonjaEnv)
 	})
 	return secureGonjaEnv
 }
@@ -58,6 +76,7 @@ func renderJinja2WithFS(fsys fs.FS, name string, values map[string]any) (string,
 	cfg := config.NewConfig()
 	fsLoader := loader.NewFSLoader(fsys)
 	env := gonja.NewEnvironment(cfg, fsLoader)
+	disableUnsafeGonjaFilters(env)
 
 	tpl, err := env.GetTemplate(name)
 	if err != nil {

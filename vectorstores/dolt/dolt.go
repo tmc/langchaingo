@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	// required for mysql driver used by Dolt.
@@ -55,22 +56,29 @@ type Store struct {
 
 var _ vectorstores.VectorStore = Store{}
 
-// New creates a new Store with options.
+// New creates a new Store with options. An existing nullable embedding column
+// must already have its vector index. If an earlier index build failed, check
+// for previously inserted documents before making the column NOT NULL.
 func New(ctx context.Context, opts ...Option) (Store, error) {
 	store, err := applyClientOptions(opts...)
 	if err != nil {
 		return Store{}, err
 	}
+	var opened *sql.DB
 	if store.db == nil {
-		store.db, err = sql.Open("mysql", store.connURL)
+		opened, err = sql.Open("mysql", store.connURL)
 		if err != nil {
 			return Store{}, err
 		}
+		store.db = opened
 	}
-	if err = store.db.PingContext(ctx); err != nil {
-		return Store{}, err
+	if err = store.db.PingContext(ctx); err == nil {
+		err = store.init(ctx)
 	}
-	if err = (&store).init(ctx); err != nil {
+	if err != nil {
+		if opened != nil {
+			_ = opened.Close()
+		}
 		return Store{}, err
 	}
 	return store, nil
@@ -92,6 +100,7 @@ func (s *Store) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
 
 	if err := s.createCollectionTableIfNotExists(ctx, tx); err != nil {
 		return err
@@ -124,11 +133,11 @@ func (s Store) createCollectionTableIfNotExists(ctx context.Context, tx *sql.Tx)
 	return nil
 }
 
-func (s Store) createEmbeddingTableIfNotExists(ctx context.Context, tx *sql.Tx) error {
+func (s *Store) createEmbeddingTableIfNotExists(ctx context.Context, tx *sql.Tx) error {
 	//nolint:gosec
 	sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 collection_id varchar(36),
-embedding json,
+embedding json NOT NULL,
 document longtext,
 cmetadata json,
 `+"`uuid`"+` varchar(36) NOT NULL,
@@ -139,52 +148,48 @@ PRIMARY KEY (uuid))`, s.embeddingTableName, s.embeddingTableName, s.collectionTa
 		return err
 	}
 
-	sql = fmt.Sprintf(`SET @index_name = '%s_collection_id';
-SET @table_name = '%s';
+	// Dolt 1.82.3 and later require NOT NULL when creating a vector index.
+	// An older table can still use its existing index, but even CREATE VECTOR
+	// INDEX IF NOT EXISTS checks the column before checking for that index.
+	const query = `SELECT c.is_nullable = 'YES', i.index_name IS NOT NULL
+FROM information_schema.columns AS c
+LEFT JOIN information_schema.statistics AS i
+  ON i.table_schema = c.table_schema AND i.table_name = c.table_name
+ AND i.column_name = c.column_name AND i.index_name = ?
+WHERE c.table_schema = DATABASE() AND c.table_name = ? AND c.column_name = 'embedding'`
+	var nullable, indexed bool
+	row := tx.QueryRowContext(ctx, query, s.embeddingTableName+"_embedding_idx", s.embeddingTableName)
+	if err := row.Scan(&nullable, &indexed); err != nil {
+		return fmt.Errorf("check embedding index: %w", err)
+	}
+	if nullable && !indexed {
+		return fmt.Errorf("dolt: %s.embedding must be NOT NULL to create a vector index", s.embeddingTableName)
+	}
 
-SELECT COUNT(*)
-INTO @index_exists
-FROM information_schema.statistics
-WHERE table_schema = DATABASE()
-  AND table_name = @table_name
-  AND index_name = @index_name;
-
-SET @sql = IF(@index_exists = 0, CONCAT('CREATE INDEX ', @index_name, ' ON ', @table_name, ' (collection_id)'), 'SELECT ''Index already exists''');
-
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
+	sql = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_collection_id ON %s (collection_id)",
+		s.embeddingTableName, s.embeddingTableName)
 	if _, err := tx.ExecContext(ctx, sql); err != nil {
 		return err
 	}
-
-	// Dolt currently only supports euclidean squared vector indexes
-	if !s.createEmbeddingIndexAfterAddDocuments {
-		sql = fmt.Sprintf(`SET @index_name = '%s_embedding_idx';
-SET @table_name = '%s';
-
-SELECT COUNT(*)
-INTO @index_exists
-FROM information_schema.statistics
-WHERE table_schema = DATABASE()
-	AND table_name = @table_name
-	AND index_name = @index_name;
-
-SET @sql = IF(@index_exists = 0, CONCAT('CREATE VECTOR INDEX ', @index_name, ' ON ', @table_name, ' (embedding)'), 'SELECT ''Index already exists''');
-
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
-		if _, err := tx.ExecContext(ctx, sql); err != nil {
-			return err
-		}
+	if indexed {
+		s.createEmbeddingIndexAfterAddDocuments = false
+		return nil
 	}
-
-	return nil
+	if s.createEmbeddingIndexAfterAddDocuments {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, s.embeddingIndexSQL())
+	return err
 }
 
-// AddDocuments adds documents to the Dolt database associated with 'Store'.
-// and returns the ids of the added documents.
+func (s Store) embeddingIndexSQL() string {
+	return fmt.Sprintf("CREATE VECTOR INDEX IF NOT EXISTS %s_embedding_idx ON %s (embedding)",
+		s.embeddingTableName, s.embeddingTableName)
+}
+
+// AddDocuments adds documents to the store and returns their IDs.
+// If a deferred index build fails after the insert, AddDocuments returns
+// the inserted IDs and an error. Retrying the insert would duplicate the documents.
 //
 //nolint:cyclop
 func (s Store) AddDocuments(
@@ -243,25 +248,9 @@ func (s Store) AddDocuments(
 		return nil, err
 	}
 
-	// Dolt currently only supports euclidean squared vector indexes
 	if s.createEmbeddingIndexAfterAddDocuments {
-		sql = fmt.Sprintf(`SET @index_name = '%s_embedding_idx';
-	SET @table_name = '%s';
-
-	SELECT COUNT(*)
-	INTO @index_exists
-	FROM information_schema.statistics
-	WHERE table_schema = DATABASE()
-		AND table_name = @table_name
-		AND index_name = @index_name;
-
-	SET @sql = IF(@index_exists = 0, CONCAT('CREATE VECTOR INDEX ', @index_name, ' ON ', @table_name, ' (embedding)'), 'SELECT ''Index already exists''');
-
-	PREPARE stmt FROM @sql;
-	EXECUTE stmt;
-	DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
-		if _, err := s.db.ExecContext(ctx, sql); err != nil {
-			return nil, err
+		if _, err := s.db.ExecContext(ctx, s.embeddingIndexSQL()); err != nil {
+			return ids, fmt.Errorf("documents inserted but creating the vector index failed: %w", err)
 		}
 	}
 
@@ -293,18 +282,6 @@ func (s Store) SimilaritySearch(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
-	if scoreThreshold != 0 {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("data.distance < %f", 1-scoreThreshold))
-	}
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(data.cmetadata, '$.%s')) = '%s'", k, v))
-	}
-	whereQuery := strings.Join(whereQuerys, " AND ")
-	if len(whereQuery) == 0 {
-		whereQuery = "TRUE"
-	}
-
 	dims := len(embedderData)
 
 	jsonEmbedding, err := json.Marshal(embedderData)
@@ -312,27 +289,9 @@ func (s Store) SimilaritySearch(
 		return nil, err
 	}
 
-	// Dolt currently only supports euclidean squared vector distance
-	sql := fmt.Sprintf(`SELECT
-    data.document,
-    data.cmetadata,
-    (1 - data.distance) AS score
-FROM
-(
-    SELECT
-        f.*,
-        VEC_DISTANCE(f.embedding, ?) AS distance
-    FROM
-        (SELECT * FROM %s WHERE JSON_LENGTH(embedding) = ?) AS f
-        JOIN %s AS t ON f.collection_id = t.uuid
-    WHERE
-        t.name = '%s'
-) AS data WHERE %s
-ORDER BY
-    data.distance
-    LIMIT ?`, s.embeddingTableName, s.collectionTableName, databaseName, whereQuery)
+	sql, args := s.buildSimilaritySearchQuery(databaseName, scoreThreshold, filter, jsonEmbedding, dims, numDocuments)
 
-	rows, err := s.db.QueryContext(ctx, sql, jsonEmbedding, dims, numDocuments)
+	rows, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +323,58 @@ ORDER BY
 	return docs, rows.Err()
 }
 
+func (s Store) buildSimilaritySearchQuery(
+	databaseName string,
+	scoreThreshold float32,
+	filter map[string]any,
+	jsonEmbedding []byte,
+	dims int,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 4+2*len(filter))
+	args = append(args, jsonEmbedding, dims, databaseName)
+
+	whereQuerys := make([]string, 0, len(filter)+1)
+	if scoreThreshold != 0 {
+		whereQuerys = append(whereQuerys, fmt.Sprintf("data.distance < %f", 1-scoreThreshold))
+	}
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		whereQuerys = append(whereQuerys, "JSON_UNQUOTE(JSON_EXTRACT(data.cmetadata, ?)) = ?")
+		args = append(args, jsonMemberPath(k), fmt.Sprint(filter[k]))
+	}
+	whereQuery := strings.Join(whereQuerys, " AND ")
+	if len(whereQuery) == 0 {
+		whereQuery = "TRUE"
+	}
+	args = append(args, numDocuments)
+
+	// Dolt currently only supports euclidean squared vector distance
+	sql := fmt.Sprintf(`SELECT
+    data.document,
+    data.cmetadata,
+    (1 - data.distance) AS score
+FROM
+(
+    SELECT
+        f.*,
+        VEC_DISTANCE(f.embedding, ?) AS distance
+    FROM
+        (SELECT * FROM %s WHERE JSON_LENGTH(embedding) = ?) AS f
+        JOIN %s AS t ON f.collection_id = t.uuid
+    WHERE
+        t.name = ?
+) AS data WHERE %s
+ORDER BY
+    data.distance
+    LIMIT ?`, s.embeddingTableName, s.collectionTableName, whereQuery)
+	return sql, args
+}
+
 //nolint:cyclop
 func (s Store) Search(
 	ctx context.Context,
@@ -376,24 +387,8 @@ func (s Store) Search(
 	if err != nil {
 		return nil, err
 	}
-	whereQuerys := make([]string, 0)
-	for k, v := range filter {
-		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(%s.cmetadata, '$.%s')) = '%s'", s.embeddingTableName, k, v))
-	}
-	whereQuery := strings.Join(whereQuerys, " AND ")
-	if len(whereQuery) == 0 {
-		whereQuery = "TRUE"
-	}
-	sql := fmt.Sprintf(`SELECT
-	%s.document,
-	%s.cmetadata
-FROM %s
-JOIN %s ON %s.collection_id=%s.uuid
-WHERE %s.name='%s' AND %s
-LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
-		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName, databaseName,
-		whereQuery)
-	rows, err := s.db.QueryContext(ctx, sql, numDocuments)
+	sql, args := s.buildSearchQuery(databaseName, filter, numDocuments)
+	rows, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +413,42 @@ LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
 		docs = append(docs, doc)
 	}
 	return docs, rows.Err()
+}
+
+func (s Store) buildSearchQuery(
+	databaseName string,
+	filter map[string]any,
+	numDocuments int,
+) (string, []any) {
+	args := make([]any, 0, 2+2*len(filter))
+	args = append(args, databaseName)
+
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	whereQuerys := make([]string, 0, len(filter))
+	for _, k := range keys {
+		whereQuerys = append(whereQuerys, fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(%s.cmetadata, ?)) = ?", s.embeddingTableName))
+		args = append(args, jsonMemberPath(k), fmt.Sprint(filter[k]))
+	}
+	whereQuery := strings.Join(whereQuerys, " AND ")
+	if len(whereQuery) == 0 {
+		whereQuery = "TRUE"
+	}
+	args = append(args, numDocuments)
+
+	sql := fmt.Sprintf(`SELECT
+	%s.document,
+	%s.cmetadata
+FROM %s
+JOIN %s ON %s.collection_id=%s.uuid
+WHERE %s.name=? AND %s
+LIMIT ?`, s.embeddingTableName, s.embeddingTableName, s.embeddingTableName,
+		s.collectionTableName, s.embeddingTableName, s.collectionTableName, s.collectionTableName,
+		whereQuery)
+	return sql, args
 }
 
 func (s Store) DropTables(ctx context.Context) error {
@@ -515,4 +546,12 @@ func (s Store) deduplicate(
 	}
 
 	return filtered
+}
+
+// jsonMemberPath builds a MySQL/Dolt JSON path referencing a literal top-level
+// object member, quoting the key as a JSON string so special characters
+// (spaces, dots, quotes, wildcards like "*") cannot alter path semantics.
+func jsonMemberPath(key string) string {
+	b, _ := json.Marshal(key)
+	return "$." + string(b)
 }

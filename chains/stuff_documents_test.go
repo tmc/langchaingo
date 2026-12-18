@@ -110,3 +110,17 @@ func TestStuffDocuments_joinDocs(t *testing.T) {
 		})
 	}
 }
+
+func TestStuffDocumentsExternalInputsInComposition(t *testing.T) {
+	model := &testLanguageModel{}
+	c := NewStuffDocuments(NewLLMChain(model, prompts.NewPromptTemplate("{{.question}}: {{.context}}", []string{"question", "context"})))
+	next := NewTransform(func(_ context.Context, values map[string]any, _ ...ChainCallOption) (map[string]any, error) {
+		return map[string]any{"answer": values["text"]}, nil
+	}, []string{"text"}, []string{"answer"})
+	_, err := NewSequentialChain([]Chain{c, next}, []string{"input_documents"}, []string{"answer"})
+	require.Error(t, err, "composition must reject missing question before executing a model")
+	require.ElementsMatch(t, []string{"input_documents", "question"}, c.GetInputKeys())
+	result, err := Call(context.Background(), c, map[string]any{"input_documents": []schema.Document{{PageContent: "facts"}}, "question": "why"})
+	require.NoError(t, err)
+	require.Equal(t, "why: facts", result["text"])
+}
