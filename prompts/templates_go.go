@@ -4,13 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"strings"
 	"text/template"
 )
 
 // renderGoTemplateWithFS renders a Go template from the filesystem.
 func renderGoTemplateWithFS(fsys fs.FS, name string, values map[string]any) (string, error) {
-	tmpl, err := template.New(name).
+	// ParseFS names templates by their base name, even for files in subdirectories.
+	tmpl, err := template.New(path.Base(name)).
 		Option("missingkey=error").
 		Funcs(safeTxtFuncMap()).
 		ParseFS(fsys, name)
