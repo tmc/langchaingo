@@ -2,8 +2,10 @@ package cloudflareclient
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/tmc/langchaingo/internal/httprr"
@@ -92,4 +94,43 @@ func TestClient_GenerateContent(t *testing.T) {
 			t.Log("Warning: No streaming chunks received during recording")
 		}
 	})
+}
+
+// doerFunc adapts a function to the client's httpClient interface.
+type doerFunc func(*http.Request) (*http.Response, error)
+
+func (f doerFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A token whose text contains "[DONE]" (for example a model echoing the
+// sentinel) must not terminate the stream; only a bare "data: [DONE]" does.
+func TestClient_GenerateContentStreamDoneInText(t *testing.T) {
+	t.Parallel()
+
+	stream := "data: {\"response\":\"print \"}\n\n" +
+		"data: {\"response\":\"[DONE] when \"}\n\n" +
+		"data: {\"response\":\"finished\"}\n\n" +
+		"data: [DONE]\n\n"
+	client := NewClient(doerFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(stream)),
+		}, nil
+	}), "acct", "https://example.invalid", "token", "model", "")
+
+	var got strings.Builder
+	_, err := client.GenerateContent(context.Background(), &GenerateContentRequest{
+		Stream: true,
+		StreamingFunc: func(_ context.Context, chunk []byte) error {
+			got.Write(chunk)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateContent() error = %v", err)
+	}
+	for _, want := range []string{"print ", "[DONE] when ", "finished"} {
+		if !strings.Contains(got.String(), want) {
+			t.Errorf("stream lost %q; received %s", want, got.String())
+		}
+	}
 }
