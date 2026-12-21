@@ -158,9 +158,19 @@ func generateMessagesContent(ctx context.Context, o *LLM, messages []llms.Messag
 	// payload is sent.
 	temperature := &opts.Temperature
 	topP := opts.TopP
+	topK := opts.TopK
 	if !modelCapabilities(o.resolvedModel(opts)).sampling || thinking != nil {
 		temperature = nil
 		topP = 0
+		topK = 0
+	}
+
+	var toolChoice *anthropicclient.ToolChoice
+	if len(tools) > 0 {
+		toolChoice, err = toolChoiceToAnthropic(opts.ToolChoice)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: %w", err)
+		}
 	}
 
 	result, err := o.client.CreateMessage(ctx, &anthropicclient.MessageRequest{
@@ -171,7 +181,9 @@ func generateMessagesContent(ctx context.Context, o *LLM, messages []llms.Messag
 		StopWords:              opts.StopWords,
 		Temperature:            temperature,
 		TopP:                   topP,
+		TopK:                   topK,
 		Tools:                  tools,
+		ToolChoice:             toolChoice,
 		Thinking:               thinking,
 		OutputConfig:           outputConfig,
 		BetaHeaders:            betaHeaders,
@@ -298,6 +310,54 @@ func toolsToTools(tools []llms.Tool) []anthropicclient.Tool {
 		}
 	}
 	return toolReq
+}
+
+// toolChoiceToAnthropic converts an llms tool choice option to the Anthropic
+// tool_choice request field. A nil choice returns nil, leaving the API default.
+func toolChoiceToAnthropic(choice any) (*anthropicclient.ToolChoice, error) {
+	switch c := choice.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		switch c {
+		case "":
+			return nil, nil
+		case "auto", "none", "any":
+			return &anthropicclient.ToolChoice{Type: c}, nil
+		case "required":
+			return &anthropicclient.ToolChoice{Type: "any"}, nil
+		}
+		return nil, fmt.Errorf("unsupported tool choice string: %q", c)
+	case llms.ToolChoice:
+		return structuredToolChoice(c)
+	case *llms.ToolChoice:
+		if c == nil {
+			return nil, nil
+		}
+		return structuredToolChoice(*c)
+	case map[string]any:
+		tc := llms.ToolChoice{}
+		tc.Type, _ = c["type"].(string)
+		if fn, ok := c["function"].(map[string]any); ok {
+			name, _ := fn["name"].(string)
+			tc.Function = &llms.FunctionReference{Name: name}
+		}
+		return structuredToolChoice(tc)
+	}
+	return nil, fmt.Errorf("unsupported tool choice type: %T", choice)
+}
+
+func structuredToolChoice(c llms.ToolChoice) (*anthropicclient.ToolChoice, error) {
+	if c.Function != nil && c.Function.Name != "" {
+		return &anthropicclient.ToolChoice{Type: "tool", Name: c.Function.Name}, nil
+	}
+	switch c.Type {
+	case "auto", "none", "any":
+		return &anthropicclient.ToolChoice{Type: c.Type}, nil
+	case "required":
+		return &anthropicclient.ToolChoice{Type: "any"}, nil
+	}
+	return nil, fmt.Errorf("unsupported tool choice: type %q without a function name", c.Type)
 }
 
 // processMessages converts messages to the wire format. The second return
