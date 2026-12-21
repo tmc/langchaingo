@@ -45,6 +45,10 @@ type messagePayload struct {
 	Temperature *float64 `json:"temperature,omitempty"`
 	Tools       []Tool   `json:"tools,omitempty"`
 	TopP        float64  `json:"top_p,omitempty"`
+	TopK        int      `json:"top_k,omitempty"`
+
+	// ToolChoice controls which tool, if any, the model must call.
+	ToolChoice *ToolChoice `json:"tool_choice,omitempty"`
 
 	// Thinking configures extended or adaptive thinking (Claude 3.7+).
 	Thinking *ThinkingConfig `json:"thinking,omitempty"`
@@ -73,6 +77,13 @@ type OutputConfig struct {
 	// Effort is the reasoning effort level: "low", "medium", "high",
 	// "xhigh", or "max".
 	Effort string `json:"effort,omitempty"`
+}
+
+// ToolChoice is the tool_choice request field. Type is "auto", "any",
+// "none" or "tool"; Name is only used with type "tool".
+type ToolChoice struct {
+	Type string `json:"type"`
+	Name string `json:"name,omitempty"`
 }
 
 // Tool used for the request message payload.
