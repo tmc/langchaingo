@@ -684,7 +684,7 @@ func combineStreamingChatResponse(
 		response.Choices[0].Message.ReasoningContent += choice.Delta.ReasoningContent
 
 		if choice.Delta.FunctionCall != nil {
-			chunk = updateFunctionCall(response.Choices[0].Message, choice.Delta.FunctionCall)
+			chunk = updateFunctionCall(&response.Choices[0].Message, choice.Delta.FunctionCall)
 		}
 
 		if len(choice.Delta.ToolCalls) > 0 {
@@ -708,13 +708,14 @@ func combineStreamingChatResponse(
 	return &response, nil
 }
 
-func updateFunctionCall(message ChatMessage, functionCall *FunctionCall) []byte {
+func updateFunctionCall(message *ChatMessage, delta *FunctionCall) []byte {
 	if message.FunctionCall == nil {
-		message.FunctionCall = functionCall
-	} else {
-		message.FunctionCall.Arguments += functionCall.Arguments
+		message.FunctionCall = &FunctionCall{}
 	}
-	chunk, _ := json.Marshal(message.FunctionCall) // nolint:errchkjson
+	message.FunctionCall.Name += delta.Name
+	message.FunctionCall.Arguments += delta.Arguments
+	// Streaming callbacks receive only the current delta, not the accumulated call.
+	chunk, _ := json.Marshal(delta) // nolint:errchkjson
 	return chunk
 }
 
