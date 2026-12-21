@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,7 @@ func TestNewRequiresAPIKey(t *testing.T) {
 }
 
 func TestSearch(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "test-key", r.Header.Get("X-API-Key"))
@@ -39,7 +41,7 @@ func TestSearch(t *testing.T) {
 	tool, err := NewSearch(WithAPIKey("test-key"), WithBaseURL(srv.URL), WithMaxResults(2),
 		WithLocation("US"), WithIncludeDomains("go.dev", "github.com"))
 	require.NoError(t, err)
-	assert.Equal(t, "TinyFish Search", tool.Name())
+	assert.Equal(t, "tinyfish_search", tool.Name())
 	assert.NotEmpty(t, tool.Description())
 
 	out, err := tool.Call(context.Background(), " go generics ")
@@ -51,6 +53,7 @@ func TestSearch(t *testing.T) {
 }
 
 func TestSearchEmptyQuery(t *testing.T) {
+	t.Parallel()
 	tool, err := NewSearch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
 	require.NoError(t, err)
 	_, err = tool.Call(context.Background(), "  ")
@@ -58,6 +61,7 @@ func TestSearchEmptyQuery(t *testing.T) {
 }
 
 func TestSearchHTTPError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"bad key"}`, http.StatusUnauthorized)
 	}))
@@ -69,6 +73,7 @@ func TestSearchHTTPError(t *testing.T) {
 }
 
 func TestSearchNoResults(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[]}`))
 	}))
@@ -81,6 +86,7 @@ func TestSearchNoResults(t *testing.T) {
 }
 
 func TestFetch(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "langchaingo", r.Header.Get("X-TF-Client-Name"))
@@ -98,13 +104,14 @@ func TestFetch(t *testing.T) {
 
 	tool, err := NewFetch(WithAPIKey("k"), WithBaseURL(srv.URL))
 	require.NoError(t, err)
-	out, err := tool.Call(context.Background(), "https://a.example\nhttps://b.example")
+	out, err := tool.Call(context.Background(), "read https://a.example\nhttps://b.example")
 	require.NoError(t, err)
 	assert.Contains(t, out, "# A page")
 	assert.Contains(t, out, "Error: timeout")
 }
 
 func TestFetchLimits(t *testing.T) {
+	t.Parallel()
 	tool, err := NewFetch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
 	require.NoError(t, err)
 	_, err = tool.Call(context.Background(), "")
@@ -115,4 +122,59 @@ func TestFetchLimits(t *testing.T) {
 	}
 	_, err = tool.Call(context.Background(), many)
 	require.ErrorContains(t, err, "at most 10")
+}
+
+func TestSearchBaseURLWithQuery(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "1", r.URL.Query().Get("proxy"))
+		assert.Equal(t, "q", r.URL.Query().Get("query"))
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	tool, err := NewSearch(WithAPIKey("k"), WithBaseURL(srv.URL+"?proxy=1"), WithHTTPClient(nil))
+	require.NoError(t, err)
+	_, err = tool.Call(context.Background(), "q")
+	require.NoError(t, err)
+}
+
+func TestSearchErrorBodyTruncated(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, strings.Repeat("x", 5000), http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	tool, err := NewSearch(WithAPIKey("k"), WithBaseURL(srv.URL))
+	require.NoError(t, err)
+	_, err = tool.Call(context.Background(), "q")
+	require.Error(t, err)
+	assert.Less(t, len(err.Error()), 600)
+}
+
+func TestSearchRedirectDropsAPIKey(t *testing.T) {
+	t.Parallel()
+	var gotKey string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("X-API-Key")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer other.Close()
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherURL, http.StatusFound)
+	}))
+	defer srv.Close()
+	tool, err := NewSearch(WithAPIKey("secret"), WithBaseURL(srv.URL))
+	require.NoError(t, err)
+	_, err = tool.Call(context.Background(), "q")
+	require.NoError(t, err)
+	assert.Empty(t, gotKey)
+}
+
+func TestFetchNoValidURL(t *testing.T) {
+	t.Parallel()
+	tool, err := NewFetch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
+	require.NoError(t, err)
+	_, err = tool.Call(context.Background(), "please read example dot com")
+	require.ErrorContains(t, err, "no http or https URL")
 }

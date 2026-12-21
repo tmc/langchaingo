@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/tmc/langchaingo/callbacks"
+	"github.com/tmc/langchaingo/httputil"
 	"github.com/tmc/langchaingo/tools"
 )
 
@@ -21,10 +22,11 @@ const (
 	defaultFetchURL  = "https://api.fetch.tinyfish.ai"
 	clientName       = "langchaingo"
 	maxFetchURLs     = 10
+	maxErrorBody     = 512
 )
 
 // ErrMissingAPIKey is returned when no API key is set.
-var ErrMissingAPIKey = errors.New("TINYFISH_API_KEY not set")
+var ErrMissingAPIKey = errors.New("tinyfish: TINYFISH_API_KEY not set")
 
 // Option configures a TinyFish tool.
 type Option func(*options)
@@ -84,7 +86,7 @@ func newOptions(defaultURL string, opts []Option) (*options, error) {
 	o := &options{
 		apiKey:     os.Getenv("TINYFISH_API_KEY"),
 		baseURL:    defaultURL,
-		httpClient: http.DefaultClient,
+		httpClient: httputil.DefaultClient,
 		maxResults: 5,
 	}
 	for _, opt := range opts {
@@ -92,6 +94,9 @@ func newOptions(defaultURL string, opts []Option) (*options, error) {
 	}
 	if o.apiKey == "" {
 		return nil, ErrMissingAPIKey
+	}
+	if o.httpClient == nil {
+		o.httpClient = httputil.DefaultClient
 	}
 	return o, nil
 }
@@ -110,6 +115,9 @@ func (o *options) do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if len(body) > maxErrorBody {
+			body = body[:maxErrorBody]
+		}
 		return nil, fmt.Errorf("tinyfish: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	return body, nil
@@ -133,7 +141,7 @@ func NewSearch(opts ...Option) (*Search, error) {
 }
 
 // Name returns the name of the tool.
-func (t *Search) Name() string { return "TinyFish Search" }
+func (t *Search) Name() string { return "tinyfish_search" }
 
 // Description returns a description of the tool.
 func (t *Search) Description() string {
@@ -172,7 +180,12 @@ func (t *Search) search(ctx context.Context, query string) (string, error) {
 	if query == "" {
 		return "", errors.New("tinyfish: empty search query")
 	}
-	q := url.Values{"query": {query}}
+	u, err := url.Parse(t.opts.baseURL)
+	if err != nil {
+		return "", fmt.Errorf("tinyfish: parsing base URL: %w", err)
+	}
+	q := u.Query()
+	q.Set("query", query)
 	if t.opts.location != "" {
 		q.Set("location", t.opts.location)
 	}
@@ -185,7 +198,8 @@ func (t *Search) search(ctx context.Context, query string) (string, error) {
 	if len(t.opts.excludeDomains) > 0 {
 		q.Set("exclude_domains", strings.Join(t.opts.excludeDomains, ","))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.opts.baseURL+"?"+q.Encode(), nil)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -232,7 +246,7 @@ func NewFetch(opts ...Option) (*Fetch, error) {
 }
 
 // Name returns the name of the tool.
-func (t *Fetch) Name() string { return "TinyFish Fetch" }
+func (t *Fetch) Name() string { return "tinyfish_fetch" }
 
 // Description returns a description of the tool.
 func (t *Fetch) Description() string {
@@ -271,9 +285,14 @@ func (t *Fetch) Call(ctx context.Context, input string) (string, error) {
 }
 
 func (t *Fetch) fetch(ctx context.Context, input string) (string, error) {
-	urls := strings.Fields(input)
+	var urls []string
+	for _, f := range strings.Fields(input) {
+		if u, err := url.Parse(f); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			urls = append(urls, f)
+		}
+	}
 	if len(urls) == 0 {
-		return "", errors.New("tinyfish: no URL given")
+		return "", errors.New("tinyfish: no http or https URL given")
 	}
 	if len(urls) > maxFetchURLs {
 		return "", fmt.Errorf("tinyfish: at most %d URLs per call, got %d", maxFetchURLs, len(urls))
