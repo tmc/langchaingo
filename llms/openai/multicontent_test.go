@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -178,4 +179,67 @@ func TestFunctionCall(t *testing.T) {
 	c1 := rsp.Choices[0]
 	assert.Equal(t, "tool_calls", c1.StopReason)
 	assert.NotNil(t, c1.FuncCall)
+}
+
+type functionCallStream string
+
+func (s functionCallStream) Do(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(string(s))),
+	}, nil
+}
+
+func TestStreamedFunctionCall(t *testing.T) {
+	t.Parallel()
+	stream := functionCallStream(`data: {"choices":[{"delta":{"function_call":{"name":"weather","arguments":""}}}]}
+
+data: {"choices":[{"delta":{"function_call":{"arguments":"{\"city\":"}}}]}
+
+data: {"choices":[{"delta":{"function_call":{"arguments":"\"Boston\"}"}}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"function_call"}]}
+
+data: [DONE]
+
+`)
+	model, err := New(WithToken("test"), WithHTTPClient(stream))
+	require.NoError(t, err)
+	var deltas []llms.FunctionCall
+	resp, err := model.GenerateContent(t.Context(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "Weather in Boston?"),
+	}, llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		var delta llms.FunctionCall
+		if err := json.Unmarshal(chunk, &delta); err != nil {
+			return err
+		}
+		deltas = append(deltas, delta)
+		return nil
+	}))
+	require.NoError(t, err)
+	require.Len(t, resp.Choices, 1)
+	assert.Equal(t, "function_call", resp.Choices[0].StopReason)
+	assert.Equal(t, &llms.FunctionCall{Name: "weather", Arguments: `{"city":"Boston"}`}, resp.Choices[0].FuncCall)
+	assert.Equal(t, []llms.FunctionCall{
+		{Name: "weather"}, {Arguments: `{"city":`}, {Arguments: `"Boston"}`},
+	}, deltas)
+}
+
+func TestStreamedFunctionCallMissingPayload(t *testing.T) {
+	t.Parallel()
+	stream := functionCallStream(`data: {"choices":[{"delta":{},"finish_reason":"function_call"}]}
+
+data: [DONE]
+
+`)
+	model, err := New(WithToken("test"), WithHTTPClient(stream))
+	require.NoError(t, err)
+	_, err = model.GenerateContent(t.Context(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "Weather in Boston?"),
+	}, llms.WithStreamingFunc(func(context.Context, []byte) error { return nil }))
+	require.ErrorContains(t, err, "function_call")
 }
