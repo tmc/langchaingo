@@ -1,6 +1,8 @@
 package tinyfish
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/httputil"
+	"github.com/tmc/langchaingo/internal/httprr"
 )
 
 func TestNewRequiresAPIKey(t *testing.T) {
@@ -56,8 +60,9 @@ func TestSearchEmptyQuery(t *testing.T) {
 	t.Parallel()
 	tool, err := NewSearch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
 	require.NoError(t, err)
-	_, err = tool.Call(context.Background(), "  ")
-	require.Error(t, err)
+	out, err := tool.Call(context.Background(), "  ")
+	require.NoError(t, err)
+	assert.Contains(t, out, "empty search query")
 }
 
 func TestSearchHTTPError(t *testing.T) {
@@ -114,14 +119,16 @@ func TestFetchLimits(t *testing.T) {
 	t.Parallel()
 	tool, err := NewFetch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
 	require.NoError(t, err)
-	_, err = tool.Call(context.Background(), "")
-	require.Error(t, err)
+	out, err := tool.Call(context.Background(), "")
+	require.NoError(t, err)
+	assert.Contains(t, out, "no http or https URL")
 	many := ""
 	for i := 0; i < 11; i++ {
 		many += "https://x.example/ "
 	}
-	_, err = tool.Call(context.Background(), many)
-	require.ErrorContains(t, err, "at most 10")
+	out, err = tool.Call(context.Background(), many)
+	require.NoError(t, err)
+	assert.Contains(t, out, "at most 10")
 }
 
 func TestSearchBaseURLWithQuery(t *testing.T) {
@@ -175,6 +182,66 @@ func TestFetchNoValidURL(t *testing.T) {
 	t.Parallel()
 	tool, err := NewFetch(WithAPIKey("k"), WithBaseURL("http://unused.invalid"))
 	require.NoError(t, err)
-	_, err = tool.Call(context.Background(), "please read example dot com")
-	require.ErrorContains(t, err, "no http or https URL")
+	out, err := tool.Call(context.Background(), "please read example dot com")
+	require.NoError(t, err)
+	assert.Contains(t, out, "no http or https URL")
+}
+
+func TestParseURLs(t *testing.T) {
+	t.Parallel()
+	const a, b = "https://a.example", "https://b.example/x"
+	for input, want := range map[string][]string{
+		a:                               {a},
+		a + ", " + b:                    {a, b},
+		a + "," + b:                     {a, b},
+		"- " + a + "\n- " + b + ".":     {a, b},
+		`"` + a + `"`:                   {a},
+		"'" + a + "','" + b + "'":       {a, b},
+		"<" + a + ">":                   {a},
+		"`" + a + "`":                   {a},
+		`["` + a + `","` + b + `"]`:     {a, b},
+		"[" + a + "]":                   {a},
+		"[the page](" + b + ")":         {b},
+		"HTTPS://A.example":             {"HTTPS://A.example"},
+		"https://a.example/x,y?q=1,2":   {"https://a.example/x,y?q=1,2"},
+		"https://a.example/Go_(game)":   {"https://a.example/Go_(game)"},
+		"https://a.example/web/" + b:    {"https://a.example/web/" + b},
+		"https://a.example/?next=" + b:  {"https://a.example/?next=" + b},
+		"ftp://a.example https:// text": nil,
+	} {
+		assert.Equal(t, want, parseURLs(input), "input %q", input)
+	}
+}
+
+// TestFetchRecorded replays a recorded response from the TinyFish Fetch API.
+func TestFetchRecorded(t *testing.T) {
+	httprr.SkipIfNoCredentialsAndRecordingMissing(t, "TINYFISH_API_KEY")
+	rr := httprr.OpenForTest(t, httputil.DefaultTransport)
+	rr.ScrubResp(keepContentTypeOnly)
+	if rr.Replaying() {
+		t.Parallel()
+	}
+
+	opts := []Option{WithHTTPClient(rr.Client())}
+	if rr.Replaying() {
+		opts = append(opts, WithAPIKey("test-api-key"))
+	}
+	tool, err := NewFetch(opts...)
+	require.NoError(t, err)
+	out, err := tool.Call(context.Background(), "https://example.com, https://example.com/no-such-page")
+	require.NoError(t, err)
+	assert.Contains(t, out, "URL: https://example.com\nTitle: Example Domain")
+	assert.Contains(t, out, "URL: https://example.com/no-such-page\nError: ")
+}
+
+// keepContentTypeOnly drops the other response headers, which include account and request IDs.
+func keepContentTypeOnly(buf *bytes.Buffer) error {
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(buf.Bytes())), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	resp.Header = http.Header{"Content-Type": resp.Header.Values("Content-Type")}
+	buf.Reset()
+	return resp.Write(buf)
 }

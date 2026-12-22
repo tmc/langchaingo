@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/tmc/langchaingo/callbacks"
@@ -27,6 +28,10 @@ const (
 
 // ErrMissingAPIKey is returned when no API key is set.
 var ErrMissingAPIKey = errors.New("tinyfish: TINYFISH_API_KEY not set")
+
+// urlStart matches the scheme of a URL at the start of the input or after a delimiter,
+// so a URL nested in another URL's path or query is not split off.
+var urlStart = regexp.MustCompile("(?i)(?:^|[\\s,;|\"'`<(\\[])(https?://)")
 
 // Option configures a TinyFish tool.
 type Option func(*options)
@@ -57,27 +62,27 @@ func WithHTTPClient(client *http.Client) Option {
 	return func(o *options) { o.httpClient = client }
 }
 
-// WithMaxResults limits how many search results are returned to the model.
+// WithMaxResults limits how many search results are returned to the model. Fetch ignores it.
 func WithMaxResults(n int) Option {
 	return func(o *options) { o.maxResults = n }
 }
 
-// WithLocation sets a two-letter country code for search results, such as "US".
+// WithLocation sets a two-letter country code for search results, such as "US". Fetch ignores it.
 func WithLocation(location string) Option {
 	return func(o *options) { o.location = location }
 }
 
-// WithLanguage sets a language code for search results, such as "en".
+// WithLanguage sets a language code for search results, such as "en". Fetch ignores it.
 func WithLanguage(language string) Option {
 	return func(o *options) { o.language = language }
 }
 
-// WithIncludeDomains restricts search results to these domains.
+// WithIncludeDomains restricts search results to these domains. Fetch ignores it.
 func WithIncludeDomains(domains ...string) Option {
 	return func(o *options) { o.includeDomains = domains }
 }
 
-// WithExcludeDomains removes these domains from search results.
+// WithExcludeDomains removes these domains from search results. Fetch ignores it.
 func WithExcludeDomains(domains ...string) Option {
 	return func(o *options) { o.excludeDomains = domains }
 }
@@ -178,7 +183,8 @@ func (t *Search) Call(ctx context.Context, input string) (string, error) {
 
 func (t *Search) search(ctx context.Context, query string) (string, error) {
 	if query == "" {
-		return "", errors.New("tinyfish: empty search query")
+		// Returned as text, not as an error, so the agent can retry instead of stopping.
+		return "Error: empty search query. Send the words to search for.", nil
 	}
 	u, err := url.Parse(t.opts.baseURL)
 	if err != nil {
@@ -251,7 +257,8 @@ func (t *Fetch) Name() string { return "tinyfish_fetch" }
 // Description returns a description of the tool.
 func (t *Fetch) Description() string {
 	return "Reads web pages and returns their main text as Markdown, rendering JavaScript when needed. " +
-		"The input is one URL, or up to 10 URLs separated by new lines or spaces."
+		"The input is one URL, or up to 10 URLs separated by new lines, spaces or commas. " +
+		"Each URL must start with http:// or https://."
 }
 
 type fetchResponse struct {
@@ -285,17 +292,13 @@ func (t *Fetch) Call(ctx context.Context, input string) (string, error) {
 }
 
 func (t *Fetch) fetch(ctx context.Context, input string) (string, error) {
-	var urls []string
-	for _, f := range strings.Fields(input) {
-		if u, err := url.Parse(f); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-			urls = append(urls, f)
-		}
-	}
+	urls := parseURLs(input)
+	// Input problems are returned as text, not as errors, so the agent can retry instead of stopping.
 	if len(urls) == 0 {
-		return "", errors.New("tinyfish: no http or https URL given")
+		return "Error: no http or https URL given. Send full URLs, such as https://example.com.", nil
 	}
 	if len(urls) > maxFetchURLs {
-		return "", fmt.Errorf("tinyfish: at most %d URLs per call, got %d", maxFetchURLs, len(urls))
+		return fmt.Sprintf("Error: at most %d URLs per call, got %d. Send fewer URLs.", maxFetchURLs, len(urls)), nil
 	}
 	payload, err := json.Marshal(map[string]any{"urls": urls, "format": "markdown"})
 	if err != nil {
@@ -325,4 +328,48 @@ func (t *Fetch) fetch(ctx context.Context, input string) (string, error) {
 		return "No content returned.", nil
 	}
 	return strings.TrimSpace(b.String()), nil
+}
+
+// parseURLs finds the http and https URLs in model-written input, which may be
+// separated by spaces or commas, or wrapped in quotes, brackets or a JSON array.
+func parseURLs(input string) []string {
+	var urls []string
+	starts := urlStart.FindAllStringSubmatchIndex(input, -1)
+	for i, m := range starts {
+		end := len(input)
+		if i+1 < len(starts) {
+			end = starts[i+1][2]
+		}
+		raw := input[m[2]:end]
+		if j := strings.IndexAny(raw, " \t\r\n\"`<>"); j >= 0 {
+			raw = raw[:j]
+		}
+		raw = trimURL(raw)
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			urls = append(urls, raw)
+		}
+	}
+	return urls
+}
+
+// trimURL removes trailing punctuation, keeping a closing bracket that has its
+// opening one inside the URL, as in https://en.wikipedia.org/wiki/Go_(game).
+func trimURL(raw string) string {
+	for raw != "" {
+		switch last := raw[len(raw)-1]; last {
+		case ',', ';', '.', '!', '|', '\'', '(', '[':
+		case ')':
+			if strings.Count(raw, "(") >= strings.Count(raw, ")") {
+				return raw
+			}
+		case ']':
+			if strings.Count(raw, "[") >= strings.Count(raw, "]") {
+				return raw
+			}
+		default:
+			return raw
+		}
+		raw = raw[:len(raw)-1]
+	}
+	return raw
 }
