@@ -123,6 +123,8 @@ func (s Store) AddDocuments(ctx context.Context,
 	return ids, nil
 }
 
+// SimilaritySearch converts Chroma's squared L2 distance d to a score of
+// 1/(1+d). Cosine and inner product scores use 1-d.
 func (s Store) SimilaritySearch(ctx context.Context, query string, numDocuments int,
 	options ...vectorstores.Option,
 ) ([]schema.Document, error) {
@@ -148,10 +150,22 @@ func (s Store) SimilaritySearch(ctx context.Context, query string, numDocuments 
 		return nil, fmt.Errorf("%w: qr.Documents[%d], qr.Metadatas[%d], qr.Distances[%d]",
 			ErrUnexpectedResponseLength, len(qr.Documents), len(qr.Metadatas), len(qr.Distances))
 	}
+
+	// GetOrCreate may return an existing collection with a different metric.
+	metric := s.distanceFunction
+	if space, ok := s.collection.Metadata[chromatypes.HNSWSpace].(string); ok && space != "" {
+		metric = chromatypes.DistanceFunction(space)
+	}
+
 	var sDocs []schema.Document
 	for docsI := range qr.Documents {
 		for docI := range qr.Documents[docsI] {
-			if score := 1.0 - qr.Distances[docsI][docI]; score >= scoreThreshold {
+			distance := qr.Distances[docsI][docI]
+			score := 1 - distance
+			if metric == chromatypes.L2 {
+				score = 1 / (1 + distance)
+			}
+			if score >= scoreThreshold {
 				sDocs = append(sDocs, schema.Document{
 					Metadata:    qr.Metadatas[docsI][docI],
 					PageContent: qr.Documents[docsI][docI],
