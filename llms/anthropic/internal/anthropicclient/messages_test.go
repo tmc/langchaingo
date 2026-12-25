@@ -176,16 +176,16 @@ func TestCreateMessageReasoningOnlyUsesStreamDecoder(t *testing.T) {
 	client, err := New("test-key", "claude-test", server.URL)
 	require.NoError(t, err)
 
-	var reasoning []string
+	var chunks [][2]string
 	resp, err := client.createMessage(context.Background(), &messagePayload{
 		Model: "claude-test",
-		StreamingReasoningFunc: func(_ context.Context, reasoningChunk, _ []byte) error {
-			reasoning = append(reasoning, string(reasoningChunk))
+		StreamingReasoningFunc: func(_ context.Context, reasoningChunk, chunk []byte) error {
+			chunks = append(chunks, [2]string{string(reasoningChunk), string(chunk)})
 			return nil
 		},
 	}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"consider"}, reasoning)
+	assert.Equal(t, [][2]string{{"consider", ""}, {"", "answer"}}, chunks)
 	require.Len(t, resp.Content, 2)
 	thinking, ok := resp.Content[0].(*ThinkingContent)
 	require.True(t, ok, "content[0] is %T", resp.Content[0])
@@ -193,6 +193,21 @@ func TestCreateMessageReasoningOnlyUsesStreamDecoder(t *testing.T) {
 	text, ok := resp.Content[1].(*TextContent)
 	require.True(t, ok, "content[1] is %T", resp.Content[1])
 	assert.Equal(t, "answer", text.Text)
+}
+
+func TestHandleTextDeltaReasoningCallbackError(t *testing.T) {
+	t.Parallel()
+	payload := &messagePayload{
+		StreamingReasoningFunc: func(_ context.Context, reasoning, chunk []byte) error {
+			assert.Empty(t, reasoning)
+			assert.Equal(t, "answer", string(chunk))
+			return context.Canceled
+		},
+	}
+	response := MessageResponsePayload{Content: []Content{&TextContent{}}}
+	delta := map[string]interface{}{"text": "answer"}
+	_, err := handleTextDelta(context.Background(), delta, response, payload, 0)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func Test_parseStreamingMessageResponse_withInputJSONDeltas(t *testing.T) {
