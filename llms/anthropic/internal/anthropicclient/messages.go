@@ -508,11 +508,15 @@ func handleTextDelta(ctx context.Context, delta map[string]interface{}, response
 	}
 	textContent.Text += text
 
-	// Streaming functions only work with text deltas.
 	if payload.StreamingFunc != nil {
 		err := payload.StreamingFunc(ctx, []byte(text))
 		if err != nil {
 			return response, fmt.Errorf("streaming func returned an error: %w", err)
+		}
+	}
+	if payload.StreamingReasoningFunc != nil {
+		if err := payload.StreamingReasoningFunc(ctx, []byte{}, []byte(text)); err != nil {
+			return response, fmt.Errorf("streaming reasoning func returned an error: %w", err)
 		}
 	}
 
