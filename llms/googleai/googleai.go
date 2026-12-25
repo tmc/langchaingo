@@ -307,19 +307,25 @@ func generateFromSingleMessage(
 // thinking uses the whole output token budget. It sends the same request.
 func sendMessage(ctx context.Context, session *genai.ChatSession, parts ...genai.Part) (*genai.GenerateContentResponse, error) {
 	iter := session.SendMessageStream(ctx, parts...)
+	var usage *genai.UsageMetadata
 	for {
-		_, err := iter.Next()
+		chunk, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
 			return nil, err
 		}
+		if chunk.UsageMetadata != nil {
+			usage = chunk.UsageMetadata
+		}
 	}
 	resp := iter.MergedResponse()
 	if resp == nil {
 		return nil, ErrNoContentInResponse
 	}
+	// Each chunk has the totals so far, but MergedResponse keeps the first ones.
+	resp.UsageMetadata = usage
 	return resp, nil
 }
 
@@ -379,6 +385,7 @@ func convertAndStreamFromIterator(
 	candidate := &genai.Candidate{
 		Content: &genai.Content{},
 	}
+	var usage *genai.UsageMetadata
 DoStream:
 	for {
 		resp, err := iter.Next()
@@ -394,7 +401,17 @@ DoStream:
 		}
 		respCandidate := resp.Candidates[0]
 
+		// Each chunk has the totals so far, but MergedResponse keeps the
+		// first ones.
+		if resp.UsageMetadata != nil {
+			usage = resp.UsageMetadata
+		}
+
 		if respCandidate.Content == nil {
+			// The last chunk can have a finish reason and no content.
+			if respCandidate.FinishReason != genai.FinishReasonUnspecified {
+				candidate.FinishReason = respCandidate.FinishReason
+			}
 			break DoStream
 		}
 		candidate.Content.Parts = append(candidate.Content.Parts, respCandidate.Content.Parts...)
@@ -412,12 +429,11 @@ DoStream:
 			}
 		}
 	}
-	mresp := iter.MergedResponse()
-	if mresp == nil {
+	if iter.MergedResponse() == nil {
 		// The stream ended before any response arrived.
 		return nil, ErrNoContentInResponse
 	}
-	return convertCandidates([]*genai.Candidate{candidate}, mresp.UsageMetadata)
+	return convertCandidates([]*genai.Candidate{candidate}, usage)
 }
 
 // convertSchemaRecursive recursively converts a schema map to a genai.Schema

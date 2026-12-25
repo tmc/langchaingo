@@ -336,6 +336,7 @@ func convertAndStreamFromIterator(
 	candidate := &genai.Candidate{
 		Content: &genai.Content{},
 	}
+	var usage *genai.UsageMetadata
 DoStream:
 	for {
 		resp, err := iter.Next()
@@ -351,7 +352,17 @@ DoStream:
 		}
 		respCandidate := resp.Candidates[0]
 
+		// Each chunk has the totals so far, but MergedResponse keeps the
+		// first ones.
+		if resp.UsageMetadata != nil {
+			usage = resp.UsageMetadata
+		}
+
 		if respCandidate.Content == nil {
+			// The last chunk can have a finish reason and no content.
+			if respCandidate.FinishReason != genai.FinishReasonUnspecified {
+				candidate.FinishReason = respCandidate.FinishReason
+			}
 			break DoStream
 		}
 		candidate.Content.Parts = append(candidate.Content.Parts, respCandidate.Content.Parts...)
@@ -368,12 +379,11 @@ DoStream:
 			}
 		}
 	}
-	mresp := iter.MergedResponse()
-	if mresp == nil {
+	if iter.MergedResponse() == nil {
 		// The stream ended before any response arrived.
 		return nil, ErrNoContentInResponse
 	}
-	return convertCandidates([]*genai.Candidate{candidate}, mresp.UsageMetadata)
+	return convertCandidates([]*genai.Candidate{candidate}, usage)
 }
 
 // convertTools converts from a list of langchaingo tools to a list of genai

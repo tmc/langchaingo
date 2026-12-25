@@ -689,15 +689,26 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestConvertAndStreamFromIterator(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name    string
-		body    string
-		want    string
-		wantErr error
+		name       string
+		body       string
+		want       string
+		wantStop   string
+		wantOutput any
+		wantErr    error
 	}{
-		{"text", `[{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]},"finishReason":"STOP"}]}]`, "one", nil},
+		{"text", `[{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]},"finishReason":"STOP"}]}]`, "one", "FinishReasonStop", nil, nil},
+		// usageMetadata has the totals so far, so the last one counts.
+		{"usage in every chunk", `[
+			{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"candidatesTokenCount":1}},
+			{"candidates":[{"content":{"role":"model","parts":[{"text":" two"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":57}}
+		]`, "one two", "FinishReasonStop", int32(57), nil},
+		{"last chunk without content", `[
+			{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}]},
+			{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"candidatesTokenCount":100}}
+		]`, "one", "FinishReasonMaxTokens", int32(100), nil},
 		// Gemini can end a stream without sending any response, for example
 		// when thinking uses the whole output token budget.
-		{"empty", `[]`, "", ErrNoContentInResponse},
+		{"empty", `[]`, "", "", nil, ErrNoContentInResponse},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -729,6 +740,12 @@ func TestConvertAndStreamFromIterator(t *testing.T) {
 			}
 			if got := streamed.String(); got != tt.want {
 				t.Errorf("streamed=%q, want %q", got, tt.want)
+			}
+			if got := resp.Choices[0].StopReason; got != tt.wantStop {
+				t.Errorf("stop reason=%q, want %q", got, tt.wantStop)
+			}
+			if got := resp.Choices[0].GenerationInfo["output_tokens"]; got != tt.wantOutput {
+				t.Errorf("output_tokens=%v, want %v", got, tt.wantOutput)
 			}
 		})
 	}
