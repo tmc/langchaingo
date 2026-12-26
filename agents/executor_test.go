@@ -249,3 +249,46 @@ func TestExecutorTrimsObservationSuffix(t *testing.T) {
 	// Verify that the tool received the input with "\nObservation:" trimmed off
 	require.Equal(t, "test input", receivedInput, "Tool should receive input with \\nObservation: suffix trimmed")
 }
+
+type cancelingTool struct {
+	mockTool
+	cancel context.CancelFunc
+}
+
+func (m *cancelingTool) Call(ctx context.Context, input string) (string, error) {
+	m.cancel()
+	return m.mockTool.Call(ctx, input)
+}
+
+func TestExecutorStopsBetweenActionsOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var first, second string
+	a := &testAgent{
+		actions: []schema.AgentAction{
+			{Tool: "first", ToolInput: "start"},
+			{Tool: "second", ToolInput: "unexpected"},
+		},
+		tools: []tools.Tool{
+			&cancelingTool{mockTool: mockTool{name: "first", receivedInputPtr: &first}, cancel: cancel},
+			&mockTool{name: "second", receivedInputPtr: &second},
+		},
+	}
+	_, err := agents.NewExecutor(a, agents.WithMaxIterations(1)).Call(ctx, nil)
+	require.Equal(t, "start", first)
+	require.Empty(t, second)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestExecutorSkipsPlanningOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := &testAgent{}
+	_, err := agents.NewExecutor(a).Call(ctx, nil)
+	require.Zero(t, a.numPlanCalls)
+	require.ErrorIs(t, err, context.Canceled)
+}
