@@ -10,6 +10,28 @@ import (
 	"github.com/tmc/langchaingo/schema"
 )
 
+func TestRecursiveCharacterOverlapIncludesSeparator(t *testing.T) {
+	t.Parallel()
+
+	splitter := NewRecursiveCharacter(WithChunkSize(5), WithChunkOverlap(2))
+	chunks, err := splitter.SplitText("aa bb ccc")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aa bb", "ccc"}, chunks)
+
+	chunks, err = splitter.SplitText("aa bb cc")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aa bb", "bb cc"}, chunks)
+
+	splitter = NewRecursiveCharacter(WithChunkSize(4), WithChunkOverlap(1), WithSeparators([]string{"::"}))
+	chunks, err = splitter.SplitText("猫::犬::鳥魚")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"猫::犬", "鳥魚"}, chunks)
+
+	chunks, err = splitter.SplitText("x::::abc")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"x::", "abc"}, chunks)
+}
+
 //nolint:dupword,funlen
 func TestRecursiveCharacterSplitter(t *testing.T) {
 	tokenEncoder, err := tiktoken.GetEncoding("cl100k_base")
