@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tmc/langchaingo/embeddings"
 	"github.com/tmc/langchaingo/internal/httprr"
 	"github.com/tmc/langchaingo/llms/openai"
@@ -201,6 +202,43 @@ func TestIsValidIndex(t *testing.T) {
 	err = cleanUpTableFn()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAddDocumentsKeepsMetadataOnWriteFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	pool, err := pgxpool.New(ctx, "host=127.0.0.1 port=1 user=test dbname=test sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+
+	embedder, err := embeddings.NewEmbedder(embeddings.EmbedderClientFunc(
+		func(context.Context, []string) ([][]float32, error) {
+			return [][]float32{{1}}, nil
+		},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := cloudsql.NewVectorStore(
+		cloudsqlutil.PostgresEngine{Pool: pool}, embedder, "documents",
+		cloudsql.WithMetadataColumns([]string{"city"}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	docs := []schema.Document{
+		{PageContent: "A guide to Tokyo", Metadata: map[string]any{"city": "Tokyo", "section": "travel"}},
+	}
+	if _, err := store.AddDocuments(ctx, docs); err == nil {
+		t.Fatal("AddDocuments with a closed pool succeeded")
+	}
+	if got := docs[0].Metadata["city"]; got != "Tokyo" {
+		t.Errorf("city metadata after a failed write = %v, want Tokyo", got)
 	}
 }
 

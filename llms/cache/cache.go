@@ -68,6 +68,13 @@ func (c *Cacher) GenerateContent(ctx context.Context, messages []llms.MessageCon
 			}
 		}
 
+		if opts.StreamingReasoningFunc != nil && len(response.Choices) > 0 {
+			choice := response.Choices[0]
+			if err := opts.StreamingReasoningFunc(ctx, []byte(choice.ReasoningContent), []byte(choice.Content)); err != nil {
+				return nil, err
+			}
+		}
+
 		return response, nil
 	}
 

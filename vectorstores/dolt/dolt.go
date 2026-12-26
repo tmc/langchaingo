@@ -56,22 +56,29 @@ type Store struct {
 
 var _ vectorstores.VectorStore = Store{}
 
-// New creates a new Store with options.
+// New creates a new Store with options. An existing nullable embedding column
+// must already have its vector index. If an earlier index build failed, check
+// for previously inserted documents before making the column NOT NULL.
 func New(ctx context.Context, opts ...Option) (Store, error) {
 	store, err := applyClientOptions(opts...)
 	if err != nil {
 		return Store{}, err
 	}
+	var opened *sql.DB
 	if store.db == nil {
-		store.db, err = sql.Open("mysql", store.connURL)
+		opened, err = sql.Open("mysql", store.connURL)
 		if err != nil {
 			return Store{}, err
 		}
+		store.db = opened
 	}
-	if err = store.db.PingContext(ctx); err != nil {
-		return Store{}, err
+	if err = store.db.PingContext(ctx); err == nil {
+		err = store.init(ctx)
 	}
-	if err = (&store).init(ctx); err != nil {
+	if err != nil {
+		if opened != nil {
+			_ = opened.Close()
+		}
 		return Store{}, err
 	}
 	return store, nil
@@ -93,6 +100,7 @@ func (s *Store) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
 
 	if err := s.createCollectionTableIfNotExists(ctx, tx); err != nil {
 		return err
@@ -125,11 +133,11 @@ func (s Store) createCollectionTableIfNotExists(ctx context.Context, tx *sql.Tx)
 	return nil
 }
 
-func (s Store) createEmbeddingTableIfNotExists(ctx context.Context, tx *sql.Tx) error {
+func (s *Store) createEmbeddingTableIfNotExists(ctx context.Context, tx *sql.Tx) error {
 	//nolint:gosec
 	sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 collection_id varchar(36),
-embedding json,
+embedding json NOT NULL,
 document longtext,
 cmetadata json,
 `+"`uuid`"+` varchar(36) NOT NULL,
@@ -140,52 +148,48 @@ PRIMARY KEY (uuid))`, s.embeddingTableName, s.embeddingTableName, s.collectionTa
 		return err
 	}
 
-	sql = fmt.Sprintf(`SET @index_name = '%s_collection_id';
-SET @table_name = '%s';
+	// Dolt 1.82.3 and later require NOT NULL when creating a vector index.
+	// An older table can still use its existing index, but even CREATE VECTOR
+	// INDEX IF NOT EXISTS checks the column before checking for that index.
+	const query = `SELECT c.is_nullable = 'YES', i.index_name IS NOT NULL
+FROM information_schema.columns AS c
+LEFT JOIN information_schema.statistics AS i
+  ON i.table_schema = c.table_schema AND i.table_name = c.table_name
+ AND i.column_name = c.column_name AND i.index_name = ?
+WHERE c.table_schema = DATABASE() AND c.table_name = ? AND c.column_name = 'embedding'`
+	var nullable, indexed bool
+	row := tx.QueryRowContext(ctx, query, s.embeddingTableName+"_embedding_idx", s.embeddingTableName)
+	if err := row.Scan(&nullable, &indexed); err != nil {
+		return fmt.Errorf("check embedding index: %w", err)
+	}
+	if nullable && !indexed {
+		return fmt.Errorf("dolt: %s.embedding must be NOT NULL to create a vector index", s.embeddingTableName)
+	}
 
-SELECT COUNT(*)
-INTO @index_exists
-FROM information_schema.statistics
-WHERE table_schema = DATABASE()
-  AND table_name = @table_name
-  AND index_name = @index_name;
-
-SET @sql = IF(@index_exists = 0, CONCAT('CREATE INDEX ', @index_name, ' ON ', @table_name, ' (collection_id)'), 'SELECT ''Index already exists''');
-
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
+	sql = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_collection_id ON %s (collection_id)",
+		s.embeddingTableName, s.embeddingTableName)
 	if _, err := tx.ExecContext(ctx, sql); err != nil {
 		return err
 	}
-
-	// Dolt currently only supports euclidean squared vector indexes
-	if !s.createEmbeddingIndexAfterAddDocuments {
-		sql = fmt.Sprintf(`SET @index_name = '%s_embedding_idx';
-SET @table_name = '%s';
-
-SELECT COUNT(*)
-INTO @index_exists
-FROM information_schema.statistics
-WHERE table_schema = DATABASE()
-	AND table_name = @table_name
-	AND index_name = @index_name;
-
-SET @sql = IF(@index_exists = 0, CONCAT('CREATE VECTOR INDEX ', @index_name, ' ON ', @table_name, ' (embedding)'), 'SELECT ''Index already exists''');
-
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
-		if _, err := tx.ExecContext(ctx, sql); err != nil {
-			return err
-		}
+	if indexed {
+		s.createEmbeddingIndexAfterAddDocuments = false
+		return nil
 	}
-
-	return nil
+	if s.createEmbeddingIndexAfterAddDocuments {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, s.embeddingIndexSQL())
+	return err
 }
 
-// AddDocuments adds documents to the Dolt database associated with 'Store'.
-// and returns the ids of the added documents.
+func (s Store) embeddingIndexSQL() string {
+	return fmt.Sprintf("CREATE VECTOR INDEX IF NOT EXISTS %s_embedding_idx ON %s (embedding)",
+		s.embeddingTableName, s.embeddingTableName)
+}
+
+// AddDocuments adds documents to the store and returns their IDs.
+// If a deferred index build fails after the insert, AddDocuments returns
+// the inserted IDs and an error. Retrying the insert would duplicate the documents.
 //
 //nolint:cyclop
 func (s Store) AddDocuments(
@@ -244,25 +248,9 @@ func (s Store) AddDocuments(
 		return nil, err
 	}
 
-	// Dolt currently only supports euclidean squared vector indexes
 	if s.createEmbeddingIndexAfterAddDocuments {
-		sql = fmt.Sprintf(`SET @index_name = '%s_embedding_idx';
-	SET @table_name = '%s';
-
-	SELECT COUNT(*)
-	INTO @index_exists
-	FROM information_schema.statistics
-	WHERE table_schema = DATABASE()
-		AND table_name = @table_name
-		AND index_name = @index_name;
-
-	SET @sql = IF(@index_exists = 0, CONCAT('CREATE VECTOR INDEX ', @index_name, ' ON ', @table_name, ' (embedding)'), 'SELECT ''Index already exists''');
-
-	PREPARE stmt FROM @sql;
-	EXECUTE stmt;
-	DEALLOCATE PREPARE stmt;`, s.embeddingTableName, s.embeddingTableName)
-		if _, err := s.db.ExecContext(ctx, sql); err != nil {
-			return nil, err
+		if _, err := s.db.ExecContext(ctx, s.embeddingIndexSQL()); err != nil {
+			return ids, fmt.Errorf("documents inserted but creating the vector index failed: %w", err)
 		}
 	}
 
