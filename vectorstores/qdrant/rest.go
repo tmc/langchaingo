@@ -143,11 +143,30 @@ func DoRequest(ctx context.Context,
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("api-Key", apiKey)
 
-	r, err := httputil.DefaultClient.Do(req)
+	r, err := httpClient().Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
 	return r.Body, r.StatusCode, err
+}
+
+// httpClient returns a copy of [httputil.DefaultClient] that applies
+// [httputil.CheckRedirect] before the client's own redirect policy,
+// so the api-key header is not sent to another host on a redirect
+// even if httputil.DefaultClient has been replaced.
+func httpClient() *http.Client {
+	c := *httputil.DefaultClient
+	check := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := httputil.CheckRedirect(req, via); err != nil {
+			return err
+		}
+		if check != nil {
+			return check(req, via)
+		}
+		return nil
+	}
+	return &c
 }
 
 // newAPIError creates an error based on the Qdrant API response.

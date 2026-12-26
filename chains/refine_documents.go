@@ -152,13 +152,22 @@ func (c RefineDocuments) getBaseInputs(doc schema.Document, rest map[string]any)
 
 func (c RefineDocuments) GetInputKeys() []string {
 	inputKeys := []string{c.InputKey}
-	for _, key := range c.LLMChain.GetInputKeys() {
-		if key == c.DocumentVariableName {
-			continue
+	seen := map[string]bool{c.InputKey: true}
+	for i, chain := range []*LLMChain{c.LLMChain, c.RefineLLMChain} {
+		internal := map[string]bool{c.DocumentVariableName: true}
+		if i == 1 {
+			internal[c.InitialResponseName] = true
 		}
-		inputKeys = append(inputKeys, key)
+		for _, key := range chain.GetMemory().MemoryVariables(context.Background()) {
+			internal[key] = true
+		}
+		for _, key := range chain.GetInputKeys() {
+			if !internal[key] && !seen[key] {
+				inputKeys = append(inputKeys, key)
+				seen[key] = true
+			}
+		}
 	}
-
 	return inputKeys
 }
 

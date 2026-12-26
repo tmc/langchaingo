@@ -9,16 +9,24 @@ import (
 
 	"github.com/google/generative-ai-go/genai"
 	"github.com/tmc/langchaingo/callbacks"
+	"github.com/tmc/langchaingo/httputil"
+	"github.com/tmc/langchaingo/internal/redirecthost"
 	"github.com/tmc/langchaingo/llms"
 	"google.golang.org/api/option"
 )
 
+// apiKeyTransport sets the "key" query parameter on each request, except on
+// a redirect that has left the host of the initial request or gone from
+// HTTPS to HTTP.
 type apiKeyTransport struct {
 	base http.RoundTripper
 	key  string
 }
 
 func (t apiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if redirecthost.Left(req) {
+		return t.base.RoundTrip(req)
+	}
 	clone := req.Clone(req.Context())
 	q := clone.URL.Query()
 	q.Set("key", t.key)
@@ -56,9 +64,16 @@ func New(ctx context.Context, opts ...Option) (*GoogleAI, error) {
 		opt(&clientOptions)
 	}
 	clientOptions.EnsureAuthPresent()
-	if clientOptions.auth == authAPIKey && clientOptions.apiKey != "" && clientOptions.httpClient != nil {
+	if clientOptions.auth == authAPIKey && clientOptions.apiKey != "" {
+		// Without an HTTP client, the genai REST client adds the key with a
+		// transport that also runs on cross-host redirects, so always supply
+		// one.
+		client := clientOptions.httpClient
+		if client == nil {
+			client = httputil.DefaultClient
+		}
 		clientOptions.ClientOptions = append(clientOptions.ClientOptions,
-			option.WithHTTPClient(withAPIKey(clientOptions.httpClient, clientOptions.apiKey)))
+			option.WithHTTPClient(withAPIKey(client, clientOptions.apiKey)))
 	}
 
 	gi := &GoogleAI{

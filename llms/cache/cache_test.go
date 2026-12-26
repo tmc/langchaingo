@@ -2,6 +2,8 @@ package cache
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -169,4 +171,36 @@ func TestCache_Call_Streaming(t *testing.T) {
 	rq.Equal(1, mockCache.puts)
 	rq.True(mockCache.hit)
 	rq.True(stream)
+}
+
+func TestCacheReasoningStreamHit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	response := &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "answer", ReasoningContent: "reasoning"}}}
+	model := newMockLLM(response, nil)
+	cache := New(model, newMockCache())
+	_, err := cache.GenerateContent(ctx, nil)
+	require.NoError(t, err)
+	for _, withText := range []bool{false, true} {
+		t.Run(fmt.Sprintf("text=%v", withText), func(t *testing.T) {
+			called := false
+			options := []llms.CallOption{llms.WithStreamingReasoningFunc(func(_ context.Context, reasoning, content []byte) error {
+				called = true
+				require.Equal(t, "reasoning", string(reasoning))
+				require.Equal(t, "answer", string(content))
+				return nil
+			})}
+			if withText {
+				options = append(options, llms.WithStreamingFunc(func(_ context.Context, content []byte) error { require.Equal(t, "answer", string(content)); return nil }))
+			}
+			got, err := cache.GenerateContent(ctx, nil, options...)
+			require.NoError(t, err)
+			require.Same(t, response, got)
+			require.True(t, called, "cache hit must deliver the response through the reasoning stream callback")
+			require.Equal(t, 1, model.called)
+		})
+	}
+	callbackErr := errors.New("stream closed")
+	_, err = cache.GenerateContent(ctx, nil, llms.WithStreamingReasoningFunc(func(context.Context, []byte, []byte) error { return callbackErr }))
+	require.ErrorIs(t, err, callbackErr)
 }

@@ -273,3 +273,77 @@ func TestMigrationFromVulnerableToSecure(t *testing.T) {
 		}
 	})
 }
+
+// TestGoTemplateDisallowedFunctions tests that Go templates cannot call sprig
+// functions that read process state or reach the network, through any of the
+// public rendering entry points.
+//
+//nolint:funlen // TestGoTemplateDisallowedFunctions covers every entry point
+func TestGoTemplateDisallowedFunctions(t *testing.T) {
+	t.Parallel()
+
+	disallowed := []struct {
+		name     string
+		function string
+		template string
+	}{
+		{"Env", "env", `{{ env "PATH" }}`},
+		{"ExpandEnv", "expandenv", `{{ expandenv "$PATH" }}`},
+		{"GetHostByName", "getHostByName", `{{ getHostByName "localhost" }}`},
+	}
+
+	render := []struct {
+		name   string
+		render func(tmpl string) (string, error)
+	}{
+		{"RenderTemplate", func(tmpl string) (string, error) {
+			return RenderTemplate(tmpl, TemplateFormatGoTemplate, map[string]any{})
+		}},
+		{"RenderTemplateFS", func(tmpl string) (string, error) {
+			fsys := fstest.MapFS{"prompt.tmpl": &fstest.MapFile{Data: []byte(tmpl)}}
+			return RenderTemplateFS(fsys, "prompt.tmpl", TemplateFormatGoTemplate, map[string]any{})
+		}},
+		{"PromptTemplateFormat", func(tmpl string) (string, error) {
+			return NewPromptTemplate(tmpl, nil).Format(map[string]any{})
+		}},
+	}
+
+	t.Run("DisallowedFunctionsFail", func(t *testing.T) {
+		t.Parallel()
+
+		for _, r := range render {
+			for _, tc := range disallowed {
+				t.Run(r.name+"/"+tc.name, func(t *testing.T) {
+					t.Parallel()
+
+					result, err := r.render(tc.template)
+					if err == nil {
+						t.Fatalf("expected error for template %q, got result %q", tc.template, result)
+					}
+					want := `function "` + tc.function + `" not defined`
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("expected error containing %q, got %q", want, err.Error())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("OtherSprigFunctionsAllowed", func(t *testing.T) {
+		t.Parallel()
+
+		for _, r := range render {
+			t.Run(r.name, func(t *testing.T) {
+				t.Parallel()
+
+				result, err := r.render(`{{ "hello" | upper }} {{ "" | default "world" }} {{ trim "  x  " }}`)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if expected := "HELLO world x"; result != expected {
+					t.Errorf("expected %q, got %q", expected, result)
+				}
+			})
+		}
+	})
+}
