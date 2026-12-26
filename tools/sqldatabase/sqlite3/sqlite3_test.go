@@ -60,3 +60,16 @@ func Test(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+func TestQueryReturnsIterationError(t *testing.T) {
+	t.Parallel()
+
+	db, err := sqldatabase.NewSQLDatabaseWithDSN("sqlite3", ":memory:", nil)
+	require.NoError(t, err)
+	defer db.Close()
+
+	// The first row succeeds, then SQLite fails while evaluating the second.
+	result, err := db.Query(context.Background(), "SELECT 1 UNION ALL SELECT abs(-9223372036854775808)")
+	require.ErrorContains(t, err, "integer overflow")
+	require.Empty(t, result)
+}
