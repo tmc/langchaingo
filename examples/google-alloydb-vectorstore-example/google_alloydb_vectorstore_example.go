@@ -149,14 +149,28 @@ func main() {
 		log.Fatal(err)
 	}
 
+	showSearches(ctx, &vs)
+}
+
+func showSearches(ctx context.Context, vs vectorstores.VectorStore) {
 	docs, err := vs.SimilaritySearch(ctx, "Japan", 0)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	fmt.Println("Docs:", docs)
-	filter := "\"area\" > 1500"
-	filteredDocs, err := vs.SimilaritySearch(ctx, "Japan", 0, vectorstores.WithFilters(filter))
+
+	// Use a map for equality filters. The store binds each value as a parameter.
+	filter := map[string]any{"area": 2190}
+	matches, err := vs.SimilaritySearch(ctx, "Japan", 0, vectorstores.WithFilters(filter))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Exact matches:", matches)
+
+	// String filters are trusted SQL. Never build them from user input or model output.
+	const largeArea = `"area" > 1500`
+	filteredDocs, err := vs.SimilaritySearch(ctx, "Japan", 0, vectorstores.WithFilters(largeArea))
 	if err != nil {
 		log.Fatal(err)
 	}

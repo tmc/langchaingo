@@ -101,12 +101,13 @@ func (di *testDoltServer) ConnectionString() string {
 
 //nolint:funlen
 func (di *testDoltServer) Start() error {
+	dolt := mustGetDoltExec(di.t)
 	tmpDir, err := os.MkdirTemp("", "dolt-vectorstore-tests*")
 	require.NoError(di.t, err)
 
 	di.CmdDir = tmpDir
 
-	doltInit := exec.Command(mustGetDoltExec(di.t), "init") //nolint:gosec
+	doltInit := exec.Command(dolt, "init", "--name=Test", "--email=test@example.invalid") //nolint:gosec
 	doltInit.Env = os.Environ()
 	doltInit.Dir = tmpDir
 	doltInit.Stdout = os.Stdout
@@ -114,7 +115,7 @@ func (di *testDoltServer) Start() error {
 	err = doltInit.Run()
 	require.NoError(di.t, err)
 
-	createDB := exec.Command(mustGetDoltExec(di.t), "sql", "-q", fmt.Sprintf("CREATE DATABASE %s;", di.Name)) //nolint:gosec
+	createDB := exec.Command(dolt, "sql", "-q", fmt.Sprintf("CREATE DATABASE %s;", di.Name)) //nolint:gosec
 	createDB.Env = os.Environ()
 	createDB.Dir = tmpDir
 	createDB.Stdout = os.Stdout
@@ -125,12 +126,12 @@ func (di *testDoltServer) Start() error {
 	port, err := getFreePort()
 	require.NoError(di.t, err)
 
-	di.Host = "0.0.0.0"
+	di.Host = "127.0.0.1"
 	di.Port = port
 	di.Password = ""
 
 	di.Cmd = exec.Command( //nolint:gosec
-		mustGetDoltExec(di.t),
+		dolt,
 		"sql-server",
 		"--host", di.Host,
 		"--port", di.Port,
@@ -256,6 +257,12 @@ func preCheckEnvSetting(t *testing.T) string {
 	if openaiKey := os.Getenv("OPENAI_API_KEY"); openaiKey == "" {
 		t.Skip("OPENAI_API_KEY not set")
 	}
+
+	return doltConnectionString(t)
+}
+
+func doltConnectionString(t *testing.T) string {
+	t.Helper()
 
 	doltURL := os.Getenv("DOLT_CONNECTION_STRING")
 	if doltURL == "" {
