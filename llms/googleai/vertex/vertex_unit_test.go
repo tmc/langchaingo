@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -686,20 +687,133 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestConvertAndStreamFromIterator(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		body    string
-		want    string
-		wantErr error
-	}{
-		{"text", `[{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]},"finishReason":"STOP"}]}]`, "one", nil},
+type scriptedVertexReader struct {
+	reads []func() ([]byte, error)
+	idx   int
+}
+
+func (s *scriptedVertexReader) Read(p []byte) (int, error) {
+	if s.idx >= len(s.reads) {
+		return 0, io.EOF
+	}
+	data, err := s.reads[s.idx]()
+	s.idx++
+	n := copy(p, data)
+	return n, err
+}
+
+func (s *scriptedVertexReader) Close() error { return nil }
+
+type vertexStreamCase struct {
+	name       string
+	body       string
+	want       string
+	wantChunks []string
+	wantStop   string
+	wantOutput any
+	wantTotal  any
+	wantErr    error
+}
+
+func vertexStreamCases() []vertexStreamCase {
+	return []vertexStreamCase{
+		{
+			name:       "text",
+			body:       `[{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]},"finishReason":"STOP"}]}]`,
+			want:       "one",
+			wantChunks: []string{"one"},
+			wantStop:   "FinishReasonStop",
+		},
+		// usageMetadata has the totals so far, so the last one counts.
+		{
+			name: "usage in every chunk",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}},
+				{"candidates":[{"content":{"role":"model","parts":[{"text":" mid"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":20,"totalTokenCount":24}},
+				{"candidates":[{"content":{"role":"model","parts":[{"text":" two"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":57,"totalTokenCount":61}}
+			]`,
+			want:       "one mid two",
+			wantChunks: []string{"one", " mid", " two"},
+			wantStop:   "FinishReasonStop",
+			wantOutput: int32(57),
+			wantTotal:  int32(61),
+		},
+		{
+			name: "last chunk without content",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}]},
+				{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":100,"totalTokenCount":104}}
+			]`,
+			want:       "one",
+			wantChunks: []string{"one"},
+			wantStop:   "FinishReasonMaxTokens",
+			wantOutput: int32(100),
+			wantTotal:  int32(104),
+		},
+		{
+			name: "last chunk without usage",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}},
+				{"candidates":[{"content":{"role":"model","parts":[{"text":" two"}]},"finishReason":"STOP"}]}
+			]`,
+			want:       "one two",
+			wantChunks: []string{"one", " two"},
+			wantStop:   "FinishReasonStop",
+			wantOutput: int32(1),
+			wantTotal:  int32(5),
+		},
+		{
+			name: "last chunk with only usage",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}},
+				{"candidates":[{"content":{"role":"model","parts":[{"text":" two"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":57,"totalTokenCount":61}},
+				{"candidates":[{}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":58,"totalTokenCount":62}}
+			]`,
+			want:       "one two",
+			wantChunks: []string{"one", " two"},
+			wantStop:   "FinishReasonStop",
+			wantOutput: int32(58),
+			wantTotal:  int32(62),
+		},
+		{
+			name: "contentless finish then usage only",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}},
+				{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":100,"totalTokenCount":104}},
+				{"candidates":[{}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":105,"totalTokenCount":109}}
+			]`,
+			want:       "one",
+			wantChunks: []string{"one"},
+			wantStop:   "FinishReasonMaxTokens",
+			wantOutput: int32(105),
+			wantTotal:  int32(109),
+		},
+		{
+			name: "trailing usage without candidates",
+			body: `[
+				{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}},
+				{"candidates":[{"content":{"role":"model","parts":[{"text":" two"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":57,"totalTokenCount":61}},
+				{"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":59,"totalTokenCount":63}}
+			]`,
+			want:       "one two",
+			wantChunks: []string{"one", " two"},
+			wantStop:   "FinishReasonStop",
+			wantOutput: int32(59),
+			wantTotal:  int32(63),
+		},
 		// Gemini can end a stream without sending any response, for example
 		// when thinking uses the whole output token budget.
-		{"empty", `[]`, "", ErrNoContentInResponse},
+		{
+			name:    "empty",
+			body:    `[]`,
+			wantErr: ErrNoContentInResponse,
+		},
 	}
-	for _, tt := range tests {
+}
+
+func TestConvertAndStreamFromIterator(t *testing.T) {
+	t.Parallel()
+	for _, tt := range vertexStreamCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -713,8 +827,10 @@ func TestConvertAndStreamFromIterator(t *testing.T) {
 			defer client.Close()
 			iter := client.GenerativeModel("test-model").GenerateContentStream(ctx, genai.Text("hi"))
 			var streamed strings.Builder
+			var chunks []string
 			opts := &llms.CallOptions{StreamingFunc: func(_ context.Context, chunk []byte) error {
 				streamed.Write(chunk)
+				chunks = append(chunks, string(chunk))
 				return nil
 			}}
 			resp, err := convertAndStreamFromIterator(ctx, iter, opts)
@@ -730,8 +846,85 @@ func TestConvertAndStreamFromIterator(t *testing.T) {
 			if got := streamed.String(); got != tt.want {
 				t.Errorf("streamed=%q, want %q", got, tt.want)
 			}
+			if !reflect.DeepEqual(chunks, tt.wantChunks) {
+				t.Errorf("chunks=%q, want %q", chunks, tt.wantChunks)
+			}
+			if got := resp.Choices[0].StopReason; got != tt.wantStop {
+				t.Errorf("stop reason=%q, want %q", got, tt.wantStop)
+			}
+			if got := resp.Choices[0].GenerationInfo["output_tokens"]; got != tt.wantOutput {
+				t.Errorf("output_tokens=%v, want %v", got, tt.wantOutput)
+			}
+			if got := resp.Choices[0].GenerationInfo["total_tokens"]; got != tt.wantTotal {
+				t.Errorf("total_tokens=%v, want %v", got, tt.wantTotal)
+			}
 		})
 	}
+}
+
+func TestConvertAndStreamFromIteratorErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mid-stream read error", func(t *testing.T) {
+		t.Parallel()
+		streamErr := errors.New("vertex stream reset")
+		body := &scriptedVertexReader{
+			reads: []func() ([]byte, error){
+				func() ([]byte, error) {
+					return []byte(`[{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]}}]},`), nil
+				},
+				func() ([]byte, error) {
+					return nil, streamErr
+				},
+			},
+		}
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Request: req}, nil
+		})
+		ctx := context.Background()
+		client, err := genai.NewClient(ctx, "test-project", "us-central1", genai.WithREST(), option.WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		iter := client.GenerativeModel("test-model").GenerateContentStream(ctx, genai.Text("hi"))
+		resp, err := convertAndStreamFromIterator(ctx, iter, &llms.CallOptions{
+			StreamingFunc: func(context.Context, []byte) error { return nil },
+		})
+		if !errors.Is(err, streamErr) {
+			t.Fatalf("err=%v, want %v", err, streamErr)
+		}
+		if resp != nil {
+			t.Fatalf("resp=%#v, want nil", resp)
+		}
+	})
+
+	t.Run("context canceled", func(t *testing.T) {
+		t.Parallel()
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, req.Context().Err()
+		})
+		client, err := genai.NewClient(context.Background(), "test-project", "us-central1", genai.WithREST(), option.WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		iter := client.GenerativeModel("test-model").GenerateContentStream(ctx, genai.Text("hi"))
+		resp, err := convertAndStreamFromIterator(ctx, iter, &llms.CallOptions{
+			StreamingFunc: func(context.Context, []byte) error { return nil },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want %v", err, context.Canceled)
+		}
+		if resp != nil {
+			t.Fatalf("resp=%#v, want nil", resp)
+		}
+	})
 }
 
 // Test that Vertex implements llms.Model interface
