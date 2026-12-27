@@ -149,10 +149,10 @@ func (vs *VectorStore) generateAddDocumentsQuery(id, content, embedding string, 
 }
 
 // SimilaritySearch returns documents nearest to the query vector.
-// Use [vectorstores.WithFilters] to limit the search by metadata.
-func (vs *VectorStore) SimilaritySearch(ctx context.Context, query string, _ int, options ...vectorstores.Option) ([]schema.Document, error) {
-	opts := applyOpts(options...)
-	where, args, err := pgfilter.Where(opts.Filters, vs.metadataColumns, vs.metadataJSONColumn, vs.k)
+// It returns up to numDocuments documents, or the store's k if numDocuments
+// is not positive. Use [vectorstores.WithFilters] to limit the search by metadata.
+func (vs *VectorStore) SimilaritySearch(ctx context.Context, query string, numDocuments int, options ...vectorstores.Option) ([]schema.Document, error) {
+	where, args, err := vs.searchWhere(numDocuments, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +178,15 @@ func (vs *VectorStore) SimilaritySearch(ctx context.Context, query string, _ int
 		return nil, fmt.Errorf("failed to process Results to Documents with Scores: %w", err)
 	}
 	return documents, nil
+}
+
+func (vs *VectorStore) searchWhere(numDocuments int, options ...vectorstores.Option) (string, []any, error) {
+	opts := applyOpts(options...)
+	limit := vs.k
+	if numDocuments > 0 {
+		limit = numDocuments
+	}
+	return pgfilter.Where(opts.Filters, vs.metadataColumns, vs.metadataJSONColumn, limit)
 }
 
 func (vs *VectorStore) executeSQLQuery(ctx context.Context, stmt string, args ...any) ([]SearchDocument, error) {

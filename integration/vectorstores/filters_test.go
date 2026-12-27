@@ -69,6 +69,125 @@ func TestPostgresFilters(t *testing.T) {
 	}
 }
 
+// TestPostgresNumDocuments checks that the numDocuments argument, and so a
+// retriever's document count, overrides the store's default k.
+func TestPostgresNumDocuments(t *testing.T) {
+	dsn := os.Getenv("PGVECTOR_CONNECTION_STRING")
+	if dsn == "" {
+		t.Skip("set PGVECTOR_CONNECTION_STRING to run the PostgreSQL tests")
+	}
+	for _, provider := range []string{"cloudsql", "alloydb"} {
+		t.Run(provider, func(t *testing.T) {
+			cfg, err := pgxpool.ParseConfig(dsn)
+			require.NoError(t, err)
+			var trace queryTrace
+			cfg.ConnConfig.Tracer = &trace
+			cfg.MaxConns = 1 // Keep the temporary table on a single connection.
+			pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+			require.NoError(t, err)
+			defer pool.Close()
+
+			// The store is created with k = 2.
+			store := filterStore(t, provider, pool, &fixedEmbedder{}, "langchain_metadata")
+			_, err = store.AddDocuments(t.Context(), filterDocs())
+			require.NoError(t, err)
+
+			tokyo := vectorstores.WithFilters(map[string]any{"City": "Tokyo"})
+			checkNumDocuments(t, store, &trace, []numDocCase{
+				{"zero fallback", 0, nil, "AB", 2},
+				{"negative fallback", -1, nil, "AB", 2},
+				{"below k", 1, nil, "A", 1},
+				{"equal k", 2, nil, "AB", 2},
+				{"above k", 3, nil, "ABC", 3},
+				{"filtered below k", 1, []vectorstores.Option{tokyo}, "A", 1},
+				{"filtered zero fallback", 0, []vectorstores.Option{tokyo}, "AC", 2},
+				{"filtered negative fallback", -1, []vectorstores.Option{tokyo}, "AC", 2},
+				{"sql filtered below k", 1, []vectorstores.Option{vectorstores.WithFilters(`"area" > 1500`)}, "B", 1},
+			})
+			checkRetrieverNumDocuments(t, store, &trace, []numDocCase{
+				{"retriever below k", 1, nil, "A", 1},
+				{"retriever above k", 3, nil, "ABC", 3},
+				{"retriever zero fallback", 0, nil, "AB", 2},
+				{"retriever negative fallback", -1, nil, "AB", 2},
+				{"retriever filtered below k", 1, []vectorstores.Option{tokyo}, "A", 1},
+			})
+
+			// Verify a positive numDocuments overrides a smaller WithK(1) with filters too.
+			storeK1 := existingFilterStore(t, provider, pool, &fixedEmbedder{}, 1)
+			checkNumDocuments(t, storeK1, &trace, []numDocCase{
+				{"k1 filtered zero fallback", 0, []vectorstores.Option{tokyo}, "A", 1},
+				{"k1 filtered negative fallback", -1, []vectorstores.Option{tokyo}, "A", 1},
+				{"k1 filtered above k", 2, []vectorstores.Option{tokyo}, "AC", 2},
+			})
+			checkRetrieverNumDocuments(t, storeK1, &trace, []numDocCase{
+				{"k1 retriever filtered above k", 2, []vectorstores.Option{tokyo}, "AC", 2},
+			})
+		})
+	}
+}
+
+type numDocCase struct {
+	name         string
+	numDocuments int
+	opts         []vectorstores.Option
+	want         string
+	wantLimit    int
+}
+
+func checkNumDocuments(t *testing.T, store vectorstores.VectorStore, trace *queryTrace, cases []numDocCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			docs, err := store.SimilaritySearch(t.Context(), "query", tt.numDocuments, tt.opts...)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, docContents(docs))
+			require.NotEmpty(t, trace.last.Args)
+			require.Equal(t, tt.wantLimit, trace.last.Args[0])
+		})
+	}
+}
+
+func checkRetrieverNumDocuments(t *testing.T, store vectorstores.VectorStore, trace *queryTrace, cases []numDocCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			docs, err := vectorstores.ToRetriever(store, tt.numDocuments, tt.opts...).GetRelevantDocuments(t.Context(), "query")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, docContents(docs))
+			require.NotEmpty(t, trace.last.Args)
+			require.Equal(t, tt.wantLimit, trace.last.Args[0])
+		})
+	}
+}
+
+func existingFilterStore(t *testing.T, provider string, pool *pgxpool.Pool, e embeddings.Embedder, k int) vectorstores.VectorStore {
+	t.Helper()
+	if provider == "cloudsql" {
+		store, err := cloudsql.NewVectorStore(
+			cloudsqlutil.PostgresEngine{Pool: pool}, e, "docs",
+			cloudsql.WithSchemaName("pg_temp"), cloudsql.WithK(k),
+			cloudsql.WithMetadataColumns([]string{"area", "City"}),
+		)
+		require.NoError(t, err)
+		return &store
+	}
+	store, err := alloydb.NewVectorStore(
+		alloydbutil.PostgresEngine{Pool: pool}, e, "docs",
+		alloydb.WithSchemaName("pg_temp"), alloydb.WithK(k),
+		alloydb.WithMetadataColumns([]string{"area", "City"}),
+	)
+	require.NoError(t, err)
+	return &store
+}
+
+func docContents(docs []schema.Document) string {
+	var got string
+	for _, doc := range docs {
+		got += doc.PageContent
+	}
+	return got
+}
+
 func filterStore(t *testing.T, provider string, pool *pgxpool.Pool, e embeddings.Embedder, column string) vectorstores.VectorStore {
 	t.Helper()
 	if provider == "cloudsql" {
