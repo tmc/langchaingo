@@ -20,7 +20,8 @@ func main() {
 	model, err := openai.New(
 		openai.WithBaseURL("https://api.greenpt.ai/v1"),
 		openai.WithToken(key),
-		openai.WithModel("glm-5.3-flash"),
+		// With API credits, you can also use "glm-5.4".
+		openai.WithModel("deepseek-v4.1-flash-1214"),
 	)
 	if err != nil {
 		log.Fatal(err)
