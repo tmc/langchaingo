@@ -90,7 +90,8 @@ func (c MapReduceDocuments) getInputVariable(givenInputName string, chainInputVa
 }
 
 func (c MapReduceDocuments) maybeAddIntermediateSteps(result map[string]any, intermediateSteps []map[string]any) map[string]any { //nolint:lll
-	if !c.ReturnIntermediateSteps {
+	// The reduce chain may return a nil map alongside an error; writing to it would panic.
+	if !c.ReturnIntermediateSteps || result == nil {
 		return result
 	}
 
