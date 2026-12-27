@@ -21,6 +21,27 @@ func TestDefinition_MarshalJSON(t *testing.T) { //nolint:funlen
 			want: `{"properties":{}}`,
 		},
 		{
+			name: "Object with no properties",
+			def:  jsonschema.Definition{Type: jsonschema.Object},
+			want: `{"type":"object","properties":{}}`,
+		},
+		{
+			name: "String with empty properties",
+			def: jsonschema.Definition{
+				Type:       jsonschema.String,
+				Properties: map[string]jsonschema.Definition{},
+			},
+			want: `{"type":"string"}`,
+		},
+		{
+			name: "Array with no properties",
+			def: jsonschema.Definition{
+				Type:  jsonschema.Array,
+				Items: &jsonschema.Definition{Type: jsonschema.Boolean},
+			},
+			want: `{"type":"array","items":{"type":"boolean"}}`,
+		},
+		{
 			name: "Test with Definition properties set",
 			def: jsonschema.Definition{
 				Type:        jsonschema.String,
@@ -36,8 +57,7 @@ func TestDefinition_MarshalJSON(t *testing.T) { //nolint:funlen
    "description":"A string type",
    "properties":{
       "name":{
-         "type":"string",
-         "properties":{}
+         "type":"string"
       }
    }
 }`,
@@ -67,12 +87,10 @@ func TestDefinition_MarshalJSON(t *testing.T) { //nolint:funlen
          "type":"object",
          "properties":{
             "name":{
-               "type":"string",
-               "properties":{}
+               "type":"string"
             },
             "age":{
-               "type":"integer",
-               "properties":{}
+               "type":"integer"
             }
          }
       }
@@ -115,23 +133,19 @@ func TestDefinition_MarshalJSON(t *testing.T) { //nolint:funlen
          "type":"object",
          "properties":{
             "name":{
-               "type":"string",
-               "properties":{}
+               "type":"string"
             },
             "age":{
-               "type":"integer",
-               "properties":{}
+               "type":"integer"
             },
             "address":{
                "type":"object",
                "properties":{
                   "city":{
-                     "type":"string",
-                     "properties":{}
+                     "type":"string"
                   },
                   "country":{
-                     "type":"string",
-                     "properties":{}
+                     "type":"string"
                   }
                }
             }
@@ -156,15 +170,11 @@ func TestDefinition_MarshalJSON(t *testing.T) { //nolint:funlen
 			want: `{
    "type":"array",
    "items":{
-      "type":"string",
-      "properties":{
-         
-      }
+      "type":"string"
    },
    "properties":{
       "name":{
-         "type":"string",
-         "properties":{}
+         "type":"string"
       }
    }
 }`,
