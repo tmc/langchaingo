@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseStreamingChatResponse_SSEComments(t *testing.T) {
@@ -76,6 +78,46 @@ data: [DONE]`,
 			if got := resp.Choices[0].Message.Content; got != tc.expectedContent {
 				t.Errorf("content mismatch: got %q, want %q", got, tc.expectedContent)
 			}
+		})
+	}
+}
+
+func TestParseStreamingChatResponse_ProviderError(t *testing.T) {
+	t.Parallel()
+
+	const first = `data: {"error":null,"choices":[{"delta":{"content":"partial"}}]}` + "\n\n"
+	const failure = `data: {"error":{"message":"upstream unavailable","type":"server_error","code":502}}` + "\n\n"
+	const withChoice = `data: {"error":{"code":502},"choices":[{"delta":{"content":"unexpected"},"finish_reason":"error"}]}`
+	const last = `data: {"choices":[{"delta":{"content":"unexpected"}}]}` + "\n\ndata: [DONE]\n\n"
+
+	for _, tc := range []struct {
+		name         string
+		body         string
+		wantStreamed string
+		wantError    string
+	}{
+		{"first event", failure + last, "", "upstream unavailable"},
+		{"after content", first + failure + last, "partial", "upstream unavailable"},
+		{"error with a choice but no message", first + withChoice, "partial", "API returned an error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+			}
+			var streamed bytes.Buffer
+			req := &ChatRequest{
+				StreamingFunc: func(_ context.Context, chunk []byte) error {
+					_, err := streamed.Write(chunk)
+					return err
+				},
+			}
+
+			resp, err := parseStreamingChatResponse(t.Context(), r, req)
+			require.ErrorContains(t, err, tc.wantError)
+			require.Nil(t, resp)
+			require.Equal(t, tc.wantStreamed, streamed.String())
 		})
 	}
 }
