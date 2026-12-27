@@ -45,9 +45,6 @@ func (m SQLite3) Query(ctx context.Context, query string, args ...any) ([]string
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
 	defer rows.Close()
 	cols, err := rows.Columns()
 	if err != nil {
@@ -69,6 +66,9 @@ func (m SQLite3) Query(ctx context.Context, query string, args ...any) ([]string
 			row[i] = rowNullable[i].String
 		}
 		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
 	}
 	return cols, results, nil
 }
