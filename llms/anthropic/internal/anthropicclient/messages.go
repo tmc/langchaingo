@@ -22,6 +22,7 @@ var (
 	ErrInvalidDeltaTypeField        = fmt.Errorf("invalid delta type field type")
 	ErrInvalidDeltaTextField        = fmt.Errorf("invalid delta text field type")
 	ErrInvalidDeltaPartialJSONField = fmt.Errorf("invalid delta partial_json field type")
+	ErrInvalidDeltaSignatureField   = fmt.Errorf("invalid delta signature field type")
 	ErrContentIndexOutOfRange       = fmt.Errorf("content index out of range")
 	ErrFailedCastToTextContent      = fmt.Errorf("failed to cast content to TextContent")
 	ErrFailedCastToToolUseContent   = fmt.Errorf("failed to cast content to ToolUseContent")
@@ -449,7 +450,9 @@ func handleContentBlockStartEvent(event map[string]interface{}, response Message
 			})
 		case "thinking":
 			response.Content = append(response.Content, &ThinkingContent{
-				Type: eventType,
+				Type:      eventType,
+				Thinking:  getString(contentBlock, "thinking"),
+				Signature: getString(contentBlock, "signature"),
 			})
 		case "redacted_thinking":
 			response.Content = append(response.Content, &RedactedThinkingContent{
@@ -480,7 +483,7 @@ func handleContentBlockDeltaEvent(ctx context.Context, event map[string]interfac
 		return response, ErrInvalidDeltaTypeField
 	}
 
-	if len(response.Content) <= index {
+	if index < 0 || len(response.Content) <= index {
 		return response, ErrContentIndexOutOfRange
 	}
 
@@ -491,6 +494,8 @@ func handleContentBlockDeltaEvent(ctx context.Context, event map[string]interfac
 		return handleJSONDelta(delta, response, index)
 	case "thinking_delta":
 		return handleThinkingDelta(ctx, delta, response, payload, index)
+	case "signature_delta":
+		return handleSignatureDelta(delta, response, index)
 	}
 
 	return response, nil
@@ -559,6 +564,22 @@ func handleThinkingDelta(ctx context.Context, delta map[string]interface{}, resp
 	return response, nil
 }
 
+// handleSignatureDelta records the signature of a thinking block. The API
+// requires it to be sent back with the thinking block in multi-turn tool use.
+func handleSignatureDelta(delta map[string]interface{}, response MessageResponsePayload, index int) (MessageResponsePayload, error) {
+	signature, ok := delta["signature"].(string)
+	if !ok {
+		return response, ErrInvalidDeltaSignatureField
+	}
+	thinkingContent, ok := response.Content[index].(*ThinkingContent)
+	if !ok {
+		return response, fmt.Errorf("failed to cast to ThinkingContent at index %d", index)
+	}
+	thinkingContent.Signature += signature
+
+	return response, nil
+}
+
 func handleContentBlockStop(event map[string]interface{}, response MessageResponsePayload) (MessageResponsePayload, error) {
 	indexValue, ok := event["index"].(float64)
 	if !ok {
@@ -566,7 +587,7 @@ func handleContentBlockStop(event map[string]interface{}, response MessageRespon
 	}
 
 	index := int(indexValue)
-	if len(response.Content) <= index {
+	if index < 0 || len(response.Content) <= index {
 		return response, ErrContentIndexOutOfRange
 	}
 	if toolUseContent, ok := response.Content[index].(*ToolUseContent); ok {
