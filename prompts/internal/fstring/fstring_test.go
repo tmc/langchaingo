@@ -27,6 +27,12 @@ func TestFormat(t *testing.T) {
 		{"4", args{"a={val}", map[string]any{"val": 1}}, "a=1", ""},
 		{"4", args{"a= {val}", map[string]any{"val": 1}}, "a= 1", ""},
 		{"4", args{"a= { val }", map[string]any{"val": 1}}, "a= 1", ""},
+		{"composite-map", args{"config: {cfg}", map[string]any{"cfg": map[string]int{"port": 8080}}}, "config: map[port:8080]", ""},
+		{"composite-struct", args{"user: {u}", map[string]any{"u": struct {
+			Name string
+			Age  int
+		}{Name: "Alice", Age: 30}}}, "user: {Alice 30}", ""},
+		{"composite-slice-of-structs", args{"items: {items}", map[string]any{"items": []struct{ N int }{{N: 1}, {N: 2}}}}, "items: [{1} {2}]", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
