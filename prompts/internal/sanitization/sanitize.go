@@ -4,6 +4,7 @@ import (
 	"html"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ValidateAndSanitize validates and sanitizes template data internally.
@@ -18,7 +19,11 @@ func ValidateAndSanitize(data map[string]any) (map[string]any, error) {
 		}
 
 		// Sanitize value
-		sanitized[key] = sanitizeValue(value)
+		clean, err := sanitizeValue(value)
+		if err != nil {
+			return nil, err
+		}
+		sanitized[key] = clean
 	}
 
 	return sanitized, nil
@@ -35,28 +40,41 @@ func (e *ValidationError) Error() string {
 }
 
 // sanitizeValue recursively sanitizes values.
-func sanitizeValue(value any) any {
+func sanitizeValue(value any) (any, error) {
 	switch v := value.(type) {
 	case string:
-		return sanitizeString(v)
+		return sanitizeString(v), nil
 	case []string:
 		sanitized := make([]string, len(v))
 		for i, s := range v {
 			sanitized[i] = sanitizeString(s)
 		}
-		return sanitized
+		return sanitized, nil
+	case map[string]string:
+		sanitized := make(map[string]string, len(v))
+		for k, s := range v {
+			sanitized[k] = sanitizeString(s)
+		}
+		return sanitized, nil
 	case []any:
 		sanitized := make([]any, len(v))
 		for i, item := range v {
-			sanitized[i] = sanitizeValue(item)
+			clean, err := sanitizeValue(item)
+			if err != nil {
+				return nil, err
+			}
+			sanitized[i] = clean
 		}
-		return sanitized
+		return sanitized, nil
 	case map[string]any:
-		result, _ := ValidateAndSanitize(v)
-		return result
+		result, err := ValidateAndSanitize(v)
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
 	default:
 		// For other types (numbers, bools, etc.), return as-is
-		return value
+		return value, nil
 	}
 }
 
@@ -96,12 +114,13 @@ func isValidIdentifier(name string) bool {
 	}
 
 	// Must start with letter or underscore
-	if !unicode.IsLetter(rune(name[0])) && name[0] != '_' {
+	r, size := utf8.DecodeRuneInString(name)
+	if !unicode.IsLetter(r) && r != '_' {
 		return false
 	}
 
 	// Rest must be alphanumeric or underscore
-	for _, r := range name[1:] {
+	for _, r := range name[size:] {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
 			return false
 		}
@@ -109,4 +128,3 @@ func isValidIdentifier(name string) bool {
 
 	return true
 }
-
