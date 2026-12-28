@@ -386,6 +386,12 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 	return response, nil
 }
 
+// CountTokens estimates the token count for text using the configured model.
+// If no model is configured, it uses the fallback in llms.CountTokens.
+func (o *LLM) CountTokens(text string) int {
+	return llms.CountTokens(o.model, text)
+}
+
 // SupportsReasoning implements the ReasoningModel interface.
 // Returns true if the current model supports reasoning/thinking tokens.
 func (o *LLM) SupportsReasoning() bool {
