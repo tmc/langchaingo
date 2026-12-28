@@ -2,6 +2,7 @@ package agents
 
 import (
 	"github.com/tmc/langchaingo/callbacks"
+	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/memory"
 	"github.com/tmc/langchaingo/prompts"
 	"github.com/tmc/langchaingo/schema"
@@ -75,17 +76,58 @@ func (co Options) getMrklPrompt(tools []tools.Tool) prompts.PromptTemplate {
 	)
 }
 
-func (co Options) getConversationalPrompt(tools []tools.Tool) prompts.PromptTemplate {
+func (co Options) getConversationalPrompt(tools []tools.Tool) prompts.FormatPrompter { //nolint:ireturn
 	if co.prompt.Template != "" {
 		return co.prompt
 	}
 
-	return createConversationalPrompt(
+	tmpl := createConversationalPrompt(
 		tools,
 		co.promptPrefix,
 		co.formatInstructions,
 		co.promptSuffix,
 	)
+	if co.systemMessage == "" && len(co.extraMessages) == 0 {
+		return tmpl
+	}
+
+	formatters := make([]prompts.MessageFormatter, 0, len(co.extraMessages)+1)
+	if co.systemMessage != "" {
+		formatters = append(formatters, prompts.NewSystemMessagePromptTemplate(co.systemMessage, nil))
+	}
+	formatters = append(formatters, co.extraMessages...)
+
+	return conversationalMessagesPrompt{
+		messages: prompts.NewChatPromptTemplate(formatters),
+		prompt:   tmpl,
+	}
+}
+
+type conversationalMessagesPrompt struct {
+	messages prompts.ChatPromptTemplate
+	prompt   prompts.PromptTemplate
+}
+
+func (p conversationalMessagesPrompt) FormatPrompt(values map[string]any) (llms.PromptValue, error) {
+	messagesPrompt, err := p.messages.FormatPrompt(values)
+	if err != nil {
+		return nil, err
+	}
+
+	text, err := p.prompt.Format(values)
+	if err != nil {
+		return nil, err
+	}
+
+	if msgText := messagesPrompt.String(); msgText != "" {
+		text = msgText + "\n\n" + text
+	}
+
+	return prompts.StringPromptValue(text), nil
+}
+
+func (p conversationalMessagesPrompt) GetInputVariables() []string {
+	return p.prompt.GetInputVariables()
 }
 
 // WithMaxIterations is an option for setting the max number of iterations the executor
