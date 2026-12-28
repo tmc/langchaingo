@@ -3,6 +3,7 @@ package chains
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/schema"
@@ -22,7 +23,8 @@ type ConversationalRetrievalQA struct {
 	// Memory that remembers previous conversational back and forths directly.
 	Memory schema.Memory
 
-	// CombineDocumentsChain The chain used to combine any retrieved documents.
+	// CombineDocumentsChain combines the retrieved documents. It receives the
+	// formatted conversation history if it declares a chat_history input.
 	CombineDocumentsChain Chain
 
 	// CondenseQuestionChain The chain the documents and query is given to.
@@ -118,10 +120,14 @@ func (c ConversationalRetrievalQA) Call(ctx context.Context, values map[string]a
 		return nil, err
 	}
 
-	result, err := Predict(ctx, c.CombineDocumentsChain, map[string]any{
+	combineInputs := map[string]any{
 		"question":        c.rephraseQuestion(query, question),
 		"input_documents": docs,
-	}, options...)
+	}
+	if slices.Contains(c.CombineDocumentsChain.GetInputKeys(), "chat_history") {
+		combineInputs["chat_history"] = chatHistoryStr
+	}
+	result, err := Predict(ctx, c.CombineDocumentsChain, combineInputs, options...)
 	if err != nil {
 		return nil, err
 	}
