@@ -58,9 +58,11 @@ func TestOpenAIFunctionsAgentToolHistory(t *testing.T) {
 		ID: "wind", Type: "function",
 		FunctionCall: &llms.FunctionCall{Name: "wind", Arguments: `{"city":"Rome"}`},
 	}
+	// A persisted response can contain a copy of the first tool call in both fields.
+	first := *call.FunctionCall
 	history := memory.NewChatMessageHistory(memory.WithPreviousMessages([]llms.ChatMessage{
 		llms.HumanChatMessage{Content: "Weather in Rome?"},
-		&llms.AIChatMessage{Content: "Checking.", ToolCalls: []llms.ToolCall{call, wind}},
+		&llms.AIChatMessage{Content: "Checking.", FunctionCall: &first, ToolCalls: []llms.ToolCall{call, wind}},
 		&llms.ToolChatMessage{ID: "previous", Content: "12 C"},
 		llms.ToolChatMessage{ID: "wind", Content: "calm"},
 		llms.AIChatMessage{Content: "12 degrees."},
@@ -163,6 +165,10 @@ func TestExecutorRejectsInvalidMessageInputs(t *testing.T) {
 	}}
 	missing := &llms.AIChatMessage{Content: "Checking.", ToolCalls: []llms.ToolCall{{ID: "first", Type: "function"}}}
 	legacy := llms.AIChatMessage{FunctionCall: fn}
+	conflicting := llms.AIChatMessage{
+		FunctionCall: &llms.FunctionCall{Name: fn.Name, Arguments: `{"city":"Paris"}`},
+		ToolCalls:    []llms.ToolCall{{ID: "first", Type: "function", FunctionCall: fn}},
+	}
 	response := llms.FunctionChatMessage{Name: "weather", Content: "12 C"}
 	for _, tc := range []struct {
 		name  string
@@ -180,6 +186,7 @@ func TestExecutorRejectsInvalidMessageInputs(t *testing.T) {
 		{"nil message pointer", agent, "history", []llms.ChatMessage{(*llms.AIChatMessage)(nil)}},
 		{"incomplete tool call", agent, "history", []llms.ChatMessage{invalid}},
 		{"incomplete tool call pointer", agent, "history", []llms.ChatMessage{missing}},
+		{"conflicting function call", agent, "history", []llms.ChatMessage{conflicting}},
 		{"legacy function call", agent, "history", []llms.ChatMessage{legacy}},
 		{"legacy function call pointer", agent, "history", []llms.ChatMessage{&legacy}},
 		{"legacy function result", agent, "history", []llms.ChatMessage{response}},

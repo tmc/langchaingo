@@ -110,13 +110,15 @@ func messageHistory(value any) ([]llms.ChatMessage, bool) {
 		if !ok {
 			continue
 		}
-		if ai.FunctionCall != nil {
-			return nil, false
-		}
 		for _, call := range ai.ToolCalls {
 			if call.FunctionCall == nil {
 				return nil, false
 			}
+		}
+		// OpenAI also reports the first tool call in FuncCall for compatibility.
+		// A standalone or conflicting function call cannot be replayed this way.
+		if ai.FunctionCall != nil && (len(ai.ToolCalls) == 0 || *ai.FunctionCall != *ai.ToolCalls[0].FunctionCall) {
+			return nil, false
 		}
 		if ai.Content != "" && len(ai.ToolCalls) > 0 {
 			history[i] = historyAssistant{ai}
