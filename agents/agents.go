@@ -18,3 +18,14 @@ type Agent interface {
 	GetOutputKeys() []string
 	GetTools() []tools.Tool
 }
+
+func observationStopWords(agent Agent) []string {
+	const observation = "\nObservation:"
+	switch agent.(type) {
+	case *OneShotZeroAgent, *ConversationalAgent:
+		return []string{observation, "\n\tObservation:"}
+	default:
+		// Retain the executor's original suffix handling for other agents.
+		return []string{observation}
+	}
+}

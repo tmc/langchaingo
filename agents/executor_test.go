@@ -10,6 +10,7 @@ import (
 	"github.com/tmc/langchaingo/agents"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/internal/httprr"
+	"github.com/tmc/langchaingo/llms/fake"
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/prompts"
 	"github.com/tmc/langchaingo/schema"
@@ -216,36 +217,65 @@ func (m *mockTool) Call(_ context.Context, input string) (string, error) {
 
 func TestExecutorTrimsObservationSuffix(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 
-	// Create a mock tool that records what input it receives
-	var receivedInput string
-	mockToolInst := &mockTool{
-		name:             "mock_tool",
-		description:      "A mock tool for testing",
-		receivedInputPtr: &receivedInput,
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"plain", "5 + 3\nObservation:", "5 + 3"},
+		{"literal tab-indented text", "notes\n\tObservation:", "notes\n\tObservation:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var receivedInput string
+			agent := &testAgent{
+				actions: []schema.AgentAction{{Tool: "mock_tool", ToolInput: tc.input}},
+				tools:   []tools.Tool{&mockTool{name: "mock_tool", receivedInputPtr: &receivedInput}},
+			}
+			executor := agents.NewExecutor(agent, agents.WithMaxIterations(1))
+
+			_, err := executor.Call(t.Context(), nil)
+			require.ErrorIs(t, err, agents.ErrNotFinished)
+			require.Equal(t, tc.want, receivedInput)
+		})
 	}
+}
 
-	// Create a test agent that returns an action with trailing "\nObservation:"
-	testAgent := &testAgent{
-		actions: []schema.AgentAction{
-			{
-				Tool:      "mock_tool",
-				ToolInput: "test input\nObservation:",
-				Log:       "Action: mock_tool\nAction Input: test input\nObservation:",
-			},
-		},
-		inputKeys:  []string{"input"},
-		outputKeys: []string{"output"},
-		tools:      []tools.Tool{mockToolInst},
+func TestExecutorObservationStopWords(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"plain", "5 + 3\nObservation:", "5 + 3"},
+		{"tab-indented", "5 + 3\n\tObservation:", "5 + 3"},
+		{"embedded", "first\n\tObservation: notes", "first\n\tObservation: notes"},
+		{"only one suffix", "first\nObservation:\n\tObservation:", "first\nObservation:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := "Action: mock_tool\nAction Input: " + tc.input
+			var receivedInput string
+			toolList := []tools.Tool{&mockTool{name: "mock_tool", receivedInputPtr: &receivedInput}}
+			for _, agent := range []agents.Agent{
+				agents.NewOneShotAgent(fake.NewFakeLLM([]string{log}), toolList),
+				agents.NewConversationalAgent(fake.NewFakeLLM([]string{log}), toolList),
+			} {
+				receivedInput = ""
+				executor := agents.NewExecutor(agent, agents.WithMaxIterations(1), agents.WithReturnIntermediateSteps())
+				result, err := executor.Call(t.Context(), map[string]any{"input": "test question"})
+				require.ErrorIs(t, err, agents.ErrNotFinished)
+				require.Equalf(t, tc.want, receivedInput, "%T", agent)
+				steps := result["intermediateSteps"].([]schema.AgentStep)
+				require.Len(t, steps, 1)
+				require.Equal(t, tc.input, steps[0].Action.ToolInput)
+				require.Equal(t, log, steps[0].Action.Log)
+			}
+		})
 	}
-
-	executor := agents.NewExecutor(testAgent, agents.WithMaxIterations(1))
-
-	_, err := chains.Call(ctx, executor, map[string]any{"input": "test question"})
-	// We expect ErrNotFinished since our test agent doesn't provide a finish action
-	require.ErrorIs(t, err, agents.ErrNotFinished)
-
-	// Verify that the tool received the input with "\nObservation:" trimmed off
-	require.Equal(t, "test input", receivedInput, "Tool should receive input with \\nObservation: suffix trimmed")
 }
