@@ -135,7 +135,15 @@ func (e *Executor) doAction(
 		}), nil
 	}
 
-	observation, err := tool.Call(ctx, strings.TrimSuffix(action.ToolInput, "\nObservation:"))
+	// Some models include the stop word in their response. Keep the original action in the trace.
+	input := action.ToolInput
+	for _, stop := range observationStopWords(e.Agent) {
+		if trimmed, ok := strings.CutSuffix(input, stop); ok {
+			input = trimmed
+			break
+		}
+	}
+	observation, err := tool.Call(ctx, input)
 	if err != nil {
 		return nil, err
 	}

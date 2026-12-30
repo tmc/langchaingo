@@ -83,7 +83,7 @@ func (a *OneShotZeroAgent) Plan(
 
 	// Build options for chains.Predict, including user-provided options
 	predictOptions := []chains.ChainCallOption{
-		chains.WithStopWords([]string{"\nObservation:", "\n\tObservation:"}),
+		chains.WithStopWords(observationStopWords(a)),
 		chains.WithStreamingFunc(stream),
 	}
 	predictOptions = append(predictOptions, options...)
