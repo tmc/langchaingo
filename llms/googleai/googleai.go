@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/generative-ai-go/genai"
 	"github.com/tmc/langchaingo/internal/imageutil"
+	"github.com/tmc/langchaingo/jsonschema"
 	"github.com/tmc/langchaingo/llms"
 	"google.golang.org/api/iterator"
 )
@@ -542,6 +543,41 @@ func convertSchemaRecursive(schemaMap map[string]any, toolIndex int, propertyPat
 	return schema, nil
 }
 
+func convertDefinition(def jsonschema.Definition) *genai.Schema {
+	schema := &genai.Schema{
+		Type:        convertToolSchemaType(string(def.Type)),
+		Description: def.Description,
+		Required:    def.Required,
+	}
+	if def.Type == jsonschema.String {
+		schema.Enum = def.Enum
+	}
+	if len(def.Properties) > 0 {
+		schema.Properties = make(map[string]*genai.Schema, len(def.Properties))
+		for name, property := range def.Properties {
+			schema.Properties[name] = convertDefinition(property)
+		}
+	}
+	if def.Type == jsonschema.Array && def.Items != nil {
+		schema.Items = convertDefinition(*def.Items)
+	}
+	return schema
+}
+
+func convertToolParameters(parameters any, toolIndex int) (*genai.Schema, error) {
+	switch params := parameters.(type) {
+	case map[string]any:
+		return convertSchemaRecursive(params, toolIndex, "")
+	case jsonschema.Definition:
+		return convertDefinition(params), nil
+	case *jsonschema.Definition:
+		if params != nil {
+			return convertDefinition(*params), nil
+		}
+	}
+	return nil, fmt.Errorf("tool [%d]: unsupported type %T of Parameters", toolIndex, parameters)
+}
+
 // convertTools converts from a list of langchaingo tools to a list of genai
 // tools.
 func convertTools(tools []llms.Tool) ([]*genai.Tool, error) {
@@ -558,14 +594,7 @@ func convertTools(tools []llms.Tool) ([]*genai.Tool, error) {
 			Description: tool.Function.Description,
 		}
 
-		// Expect the Parameters field to be a map[string]any, from which we will
-		// extract properties to populate the schema.
-		params, ok := tool.Function.Parameters.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("tool [%d]: unsupported type %T of Parameters", i, tool.Function.Parameters)
-		}
-
-		schema, err := convertSchemaRecursive(params, i, "")
+		schema, err := convertToolParameters(tool.Function.Parameters, i)
 		if err != nil {
 			return nil, err
 		}
