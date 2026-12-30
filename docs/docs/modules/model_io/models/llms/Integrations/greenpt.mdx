@@ -1,0 +1,20 @@
+# GreenPT
+
+Use LangChainGo's OpenAI client with the [GreenPT Chat Completions API](https://docs.greenpt.ai/get-started).
+Set `GREENPT_API_KEY` in the process environment. The example passes it explicitly,
+so you can keep a separate `OPENAI_API_KEY` for another client.
+
+## Run the example
+
+With Go 1.26 or later, run this from the repository root.
+
+```bash
+cd examples
+go run ./greenpt-completion-example
+```
+
+<Code src="/examples/greenpt-completion-example/greenpt_completion_example.go" title="examples/greenpt-completion-example/greenpt_completion_example.go" link />
+
+The EU base URL ends in `/v1`. The client appends `/chat/completions`.
+Use the model ID as returned by the [Models API](https://docs.greenpt.ai/models),
+without a provider prefix. The available models depend on your key and region.

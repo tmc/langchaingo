@@ -34,6 +34,7 @@
 - [Models](modules/model_io/models/index.mdx)
   - [LLMs](modules/model_io/models/llms/index.mdx)
     - [Fake LLM](modules/model_io/models/llms/Integrations/fake.mdx)
+    - [GreenPT](modules/model_io/models/llms/Integrations/greenpt.mdx)
     - [Groq](modules/model_io/models/llms/Integrations/groq.mdx)
     - [Hugging Face](modules/model_io/models/llms/Integrations/huggingface.mdx)
     - [Llamafile](modules/model_io/models/llms/Integrations/llamafile.mdx)
