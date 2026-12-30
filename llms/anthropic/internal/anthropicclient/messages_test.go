@@ -122,6 +122,33 @@ func TestParseStreamingMessageResponseStopsAfterProviderError(t *testing.T) {
 	waitForProducerExit(t)
 }
 
+func TestParseStreamingMessageResponseTextDeltaCallbackErrorStopsProducer(t *testing.T) {
+	assertProducerFrameCurrent(t)
+
+	sse := buildSSEStream([]string{
+		`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"claude-test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"first"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"second"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_stop"}`,
+	})
+	var seen []string
+	_, err := parseStreamingMessageResponse(
+		context.Background(),
+		&http.Response{Body: io.NopCloser(strings.NewReader(sse))},
+		&messagePayload{
+			StreamingReasoningFunc: func(_ context.Context, _, chunk []byte) error {
+				seen = append(seen, string(chunk))
+				return context.Canceled
+			},
+		},
+	)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"first"}, seen)
+	waitForProducerExit(t)
+}
+
 func TestStreamProducerFrameIsCurrent(t *testing.T) {
 	assertProducerFrameCurrent(t)
 }
@@ -176,16 +203,16 @@ func TestCreateMessageReasoningOnlyUsesStreamDecoder(t *testing.T) {
 	client, err := New("test-key", "claude-test", server.URL)
 	require.NoError(t, err)
 
-	var reasoning []string
+	var chunks [][2]string
 	resp, err := client.createMessage(context.Background(), &messagePayload{
 		Model: "claude-test",
-		StreamingReasoningFunc: func(_ context.Context, reasoningChunk, _ []byte) error {
-			reasoning = append(reasoning, string(reasoningChunk))
+		StreamingReasoningFunc: func(_ context.Context, reasoningChunk, chunk []byte) error {
+			chunks = append(chunks, [2]string{string(reasoningChunk), string(chunk)})
 			return nil
 		},
 	}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"consider"}, reasoning)
+	assert.Equal(t, [][2]string{{"consider", ""}, {"", "answer"}}, chunks)
 	require.Len(t, resp.Content, 2)
 	thinking, ok := resp.Content[0].(*ThinkingContent)
 	require.True(t, ok, "content[0] is %T", resp.Content[0])
@@ -193,6 +220,21 @@ func TestCreateMessageReasoningOnlyUsesStreamDecoder(t *testing.T) {
 	text, ok := resp.Content[1].(*TextContent)
 	require.True(t, ok, "content[1] is %T", resp.Content[1])
 	assert.Equal(t, "answer", text.Text)
+}
+
+func TestHandleTextDeltaReasoningCallbackError(t *testing.T) {
+	t.Parallel()
+	payload := &messagePayload{
+		StreamingReasoningFunc: func(_ context.Context, reasoning, chunk []byte) error {
+			assert.Empty(t, reasoning)
+			assert.Equal(t, "answer", string(chunk))
+			return context.Canceled
+		},
+	}
+	response := MessageResponsePayload{Content: []Content{&TextContent{}}}
+	delta := map[string]interface{}{"text": "answer"}
+	_, err := handleTextDelta(context.Background(), delta, response, payload, 0)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func Test_parseStreamingMessageResponse_withInputJSONDeltas(t *testing.T) {
@@ -468,10 +510,11 @@ func Test_parseStreamingMessageResponse_thinkingSignatureCases(t *testing.T) {
 		resp := createSSEResponse(sse)
 		defer resp.Body.Close()
 
-		var reasoningChunks, textChunks []string
+		var reasoningEvents [][2]string
+		var textChunks []string
 		payload := &messagePayload{
-			StreamingReasoningFunc: func(_ context.Context, r, _ []byte) error {
-				reasoningChunks = append(reasoningChunks, string(r))
+			StreamingReasoningFunc: func(_ context.Context, r, chunk []byte) error {
+				reasoningEvents = append(reasoningEvents, [2]string{string(r), string(chunk)})
 				return nil
 			},
 			StreamingFunc: func(_ context.Context, chunk []byte) error {
@@ -487,7 +530,7 @@ func Test_parseStreamingMessageResponse_thinkingSignatureCases(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "Step 1. Step 2.", thinking.Thinking)
 		assert.Equal(t, "sig_part_1_sig_part_2", thinking.Signature)
-		assert.Equal(t, []string{"Step 1. ", "Step 2."}, reasoningChunks)
+		assert.Equal(t, [][2]string{{"Step 1. ", ""}, {"Step 2.", ""}, {"", "Done."}}, reasoningEvents)
 		assert.Equal(t, []string{"Done."}, textChunks)
 	})
 
@@ -507,10 +550,10 @@ func Test_parseStreamingMessageResponse_thinkingSignatureCases(t *testing.T) {
 		resp := createSSEResponse(sse)
 		defer resp.Body.Close()
 
-		var reasoningCalls int
+		var reasoningEvents [][2]string
 		result, err := parseStreamingMessageResponse(context.Background(), resp, &messagePayload{
-			StreamingReasoningFunc: func(_ context.Context, _, _ []byte) error {
-				reasoningCalls++
+			StreamingReasoningFunc: func(_ context.Context, r, chunk []byte) error {
+				reasoningEvents = append(reasoningEvents, [2]string{string(r), string(chunk)})
 				return nil
 			},
 		})
@@ -520,7 +563,7 @@ func Test_parseStreamingMessageResponse_thinkingSignatureCases(t *testing.T) {
 		require.True(t, ok)
 		assert.Empty(t, thinking.Thinking)
 		assert.Equal(t, "omitted_sig_abc", thinking.Signature)
-		assert.Zero(t, reasoningCalls)
+		assert.Equal(t, [][2]string{{"", "Answer"}}, reasoningEvents)
 	})
 
 	t.Run("multiple thinking and redacted blocks keep distinct signatures", func(t *testing.T) {

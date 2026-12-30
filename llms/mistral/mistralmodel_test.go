@@ -354,7 +354,9 @@ func TestMistralChatParamsFromCallOptions(t *testing.T) {
 		if result.MaxTokens != 200 {
 			t.Errorf("mistralChatParamsFromCallOptions() MaxTokens = %v, want %v", result.MaxTokens, 200)
 		}
-		// TopP is not set by mistralChatParamsFromCallOptions, it uses the default
+		if result.TopP != 0.95 {
+			t.Errorf("mistralChatParamsFromCallOptions() TopP = %v, want %v", result.TopP, 0.95)
+		}
 		if result.RandomSeed != 42 {
 			t.Errorf("mistralChatParamsFromCallOptions() RandomSeed = %v, want %v", result.RandomSeed, 42)
 		}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/langchaingo/llms"
@@ -452,7 +454,8 @@ type StreamedChatResponsePayload struct {
 	Model   string  `json:"model,omitempty"`
 	Object  string  `json:"object,omitempty"`
 	Choices []struct {
-		Index float64 `json:"index,omitempty"`
+		// A missing or null index stays empty. Some providers send zero as 0.0.
+		Index json.Number `json:"index,omitempty"`
 		Delta struct {
 			Role         string        `json:"role,omitempty"`
 			Content      string        `json:"content,omitempty"`
@@ -468,8 +471,9 @@ type StreamedChatResponsePayload struct {
 	// An optional field that will only be present when you set stream_options: {"include_usage": true} in your request.
 	// When present, it contains a null value except for the last chunk which contains the token usage statistics
 	// for the entire request.
-	Usage *Usage `json:"usage,omitempty"`
-	Error error  `json:"-"` // use for error handling only
+	Usage    *Usage    `json:"usage,omitempty"`
+	APIError *apiError `json:"error,omitempty"`
+	Error    error     `json:"-"` // local stream read error
 }
 
 // FunctionDefinition is a definition of a function that can be called by the model.
@@ -645,65 +649,105 @@ func parseStreamingChatResponse(ctx context.Context, r *http.Response, payload *
 	return combineStreamingChatResponse(readerCtx, payload, responseChan)
 }
 
+func streamProtocolError(format string, args ...any) *llms.Error {
+	return llms.NewError(llms.ErrCodeUnknown, "openai", fmt.Sprintf(format, args...))
+}
+
+func getStreamChoice(choices map[int]*ChatCompletionChoice, raw json.Number, requireIndex bool) (*ChatCompletionChoice, error) {
+	index := 0
+	if raw != "" {
+		// Check decimal digits directly so a fraction cannot round to a valid index.
+		whole, fraction, _ := strings.Cut(raw.String(), ".")
+		var err error
+		index, err = strconv.Atoi(whole)
+		if err != nil || index < 0 || strings.TrimLeft(fraction, "0") != "" {
+			return nil, streamProtocolError("invalid choice index %s in chat stream", raw)
+		}
+	} else if requireIndex {
+		return nil, streamProtocolError("missing choice index in multi-choice chat stream")
+	}
+
+	if choices[index] == nil {
+		choices[index] = &ChatCompletionChoice{Index: index}
+	}
+	return choices[index], nil
+}
+
 func combineStreamingChatResponse(
 	ctx context.Context,
 	payload *ChatRequest,
 	responseChan chan StreamedChatResponsePayload,
 ) (*ChatCompletionResponse, error) {
-	response := ChatCompletionResponse{
-		Choices: []*ChatCompletionChoice{
-			{},
-		},
-	}
+	var (
+		response     ChatCompletionResponse
+		choices      = make(map[int]*ChatCompletionChoice)
+		requireIndex = payload.N > 1
+	)
 
 	for streamResponse := range responseChan {
 		if streamResponse.Error != nil {
 			return nil, streamResponse.Error
 		}
+		if apiErr := streamResponse.APIError; apiErr != nil {
+			if apiErr.Message == "" {
+				return nil, errors.New("API returned an error in streaming response")
+			}
+			return nil, fmt.Errorf("API returned an error in streaming response: %s", apiErr.Message)
+		}
 
 		if streamResponse.Usage != nil {
-			response.Usage.CompletionTokens = streamResponse.Usage.CompletionTokens
-			response.Usage.PromptTokens = streamResponse.Usage.PromptTokens
-			response.Usage.TotalTokens = streamResponse.Usage.TotalTokens
-			response.Usage.PromptTokensDetails.AudioTokens = streamResponse.Usage.PromptTokensDetails.AudioTokens
-			response.Usage.PromptTokensDetails.CachedTokens = streamResponse.Usage.PromptTokensDetails.CachedTokens
-			response.Usage.CompletionTokensDetails.AudioTokens = streamResponse.Usage.CompletionTokensDetails.AudioTokens
-			response.Usage.CompletionTokensDetails.AcceptedPredictionTokens = streamResponse.Usage.CompletionTokensDetails.AcceptedPredictionTokens
-			response.Usage.CompletionTokensDetails.RejectedPredictionTokens = streamResponse.Usage.CompletionTokensDetails.RejectedPredictionTokens
-			response.Usage.CompletionTokensDetails.ReasoningTokens = streamResponse.Usage.CompletionTokensDetails.ReasoningTokens
+			response.Usage = ChatUsage(*streamResponse.Usage)
 		}
 
-		if len(streamResponse.Choices) == 0 {
-			continue
-		}
-		choice := streamResponse.Choices[0]
-		chunk := []byte(choice.Delta.Content)
-		reasoningChunk := []byte(choice.Delta.ReasoningContent) // TODO: not sure if there will be any reasoning related to function call later, so just pass it here
-		response.Choices[0].Message.Content += choice.Delta.Content
-		response.Choices[0].FinishReason = choice.FinishReason
-		response.Choices[0].Message.ReasoningContent += choice.Delta.ReasoningContent
-
-		if choice.Delta.FunctionCall != nil {
-			chunk = updateFunctionCall(&response.Choices[0].Message, choice.Delta.FunctionCall)
-		}
-
-		if len(choice.Delta.ToolCalls) > 0 {
-			chunk, response.Choices[0].Message.ToolCalls = updateToolCalls(response.Choices[0].Message.ToolCalls,
-				choice.Delta.ToolCalls)
-		}
-
-		if payload.StreamingFunc != nil {
-			err := payload.StreamingFunc(ctx, chunk)
+		for _, choice := range streamResponse.Choices {
+			current, err := getStreamChoice(choices, choice.Index, requireIndex || len(streamResponse.Choices) > 1)
 			if err != nil {
-				return nil, fmt.Errorf("streaming func returned an error: %w", err)
+				return nil, err
+			}
+			requireIndex = requireIndex || current.Index != 0
+
+			current.Message.Content += choice.Delta.Content
+			current.Message.ReasoningContent += choice.Delta.ReasoningContent
+			if choice.FinishReason != "" {
+				current.FinishReason = choice.FinishReason
+			}
+
+			chunk := []byte(choice.Delta.Content)
+			if choice.Delta.FunctionCall != nil {
+				chunk = updateFunctionCall(&current.Message, choice.Delta.FunctionCall)
+			}
+			if len(choice.Delta.ToolCalls) > 0 {
+				if slices.Contains(choice.Delta.ToolCalls, nil) {
+					return nil, streamProtocolError("choice %d in chat stream contains a null tool call", current.Index)
+				}
+				chunk, current.Message.ToolCalls = updateToolCalls(current.Message.ToolCalls, choice.Delta.ToolCalls)
+			}
+
+			// Callbacks have no choice index, so keep their output on a single completion.
+			if current.Index != 0 {
+				continue
+			}
+			if payload.StreamingFunc != nil {
+				if err := payload.StreamingFunc(ctx, chunk); err != nil {
+					return nil, fmt.Errorf("streaming func returned an error: %w", err)
+				}
+			}
+			if payload.StreamingReasoningFunc != nil {
+				if err := payload.StreamingReasoningFunc(ctx, []byte(choice.Delta.ReasoningContent), chunk); err != nil {
+					return nil, fmt.Errorf("streaming reasoning func returned an error: %w", err)
+				}
 			}
 		}
-		if payload.StreamingReasoningFunc != nil {
-			err := payload.StreamingReasoningFunc(ctx, reasoningChunk, chunk)
-			if err != nil {
-				return nil, fmt.Errorf("streaming reasoning func returned an error: %w", err)
-			}
+	}
+
+	// Don't promote an alternative to the first choice if the stream has gaps.
+	response.Choices = make([]*ChatCompletionChoice, len(choices))
+	for i := range response.Choices {
+		choice := choices[i]
+		if choice == nil {
+			return nil, streamProtocolError("missing choice %d in chat stream", i)
 		}
+		response.Choices[i] = choice
 	}
 	return &response, nil
 }

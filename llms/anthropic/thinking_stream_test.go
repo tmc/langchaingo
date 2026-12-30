@@ -148,8 +148,8 @@ func TestGenerateContentStreamingThinkingSignatureRoundTrip(t *testing.T) {
 	}
 	streamOpts := []llms.CallOption{
 		llms.WithThinkingMode(llms.ThinkingModeMedium),
-		llms.WithStreamingReasoningFunc(func(_ context.Context, reasoning, _ []byte) error {
-			rec.record("reasoning:" + string(reasoning))
+		llms.WithStreamingReasoningFunc(func(_ context.Context, reasoning, chunk []byte) error {
+			rec.record("reasoning_cb:" + string(reasoning) + "|" + string(chunk))
 			return nil
 		}),
 		llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
@@ -177,10 +177,12 @@ func TestGenerateContentStreamingThinkingSignatureRoundTrip(t *testing.T) {
 
 	assert.Equal(t, []string{
 		"llm_start",
-		"reasoning:Need weather ",
-		"reasoning:for Paris.",
+		"reasoning_cb:Need weather |",
+		"reasoning_cb:for Paris.|",
 		"text:Checking ",
+		"reasoning_cb:|Checking ",
 		"text:Paris.",
+		"reasoning_cb:|Paris.",
 		"llm_end",
 	}, rec.events)
 	assert.Same(t, resp1, rec.lastEnd)

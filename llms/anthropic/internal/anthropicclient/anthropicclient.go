@@ -143,9 +143,13 @@ type MessageRequest struct {
 	Temperature *float64 `json:"temperature,omitempty"`
 	MaxTokens   int      `json:"max_tokens,omitempty"`
 	TopP        float64  `json:"top_p,omitempty"`
+	TopK        int      `json:"top_k,omitempty"`
 	Tools       []Tool   `json:"tools,omitempty"`
 	StopWords   []string `json:"stop_sequences,omitempty"`
 	Stream      bool     `json:"stream,omitempty"`
+
+	// ToolChoice controls which tool, if any, the model must call.
+	ToolChoice *ToolChoice `json:"tool_choice,omitempty"`
 
 	// Extended thinking parameters (Claude 3.7+)
 	Thinking *ThinkingConfig `json:"thinking,omitempty"`
@@ -169,7 +173,9 @@ func (c *Client) CreateMessage(ctx context.Context, r *MessageRequest) (*Message
 		MaxTokens:              r.MaxTokens,
 		StopWords:              r.StopWords,
 		TopP:                   r.TopP,
+		TopK:                   r.TopK,
 		Tools:                  r.Tools,
+		ToolChoice:             r.ToolChoice,
 		Stream:                 r.Stream,
 		Thinking:               r.Thinking,
 		OutputConfig:           r.OutputConfig,
