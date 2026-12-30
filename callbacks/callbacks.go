@@ -34,3 +34,18 @@ type Handler interface {
 type HandlerHaver interface {
 	GetCallbackHandler() Handler
 }
+
+// MemoryOperation identifies an operation on a [schema.Memory].
+type MemoryOperation string
+
+const (
+	MemoryLoad  MemoryOperation = "load"  // LoadMemoryVariables
+	MemorySave  MemoryOperation = "save"  // SaveContext
+	MemoryClear MemoryOperation = "clear" // Clear
+)
+
+// MemoryHandler observes completed memory operations. The error is nil on
+// success. It is separate from [Handler] so existing handlers need no changes.
+type MemoryHandler interface {
+	HandleMemory(ctx context.Context, op MemoryOperation, err error)
+}
