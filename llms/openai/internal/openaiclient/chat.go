@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -447,6 +448,12 @@ type Usage struct {
 	} `json:"completion_tokens_details"`
 }
 
+// Only streamed deltas carry a tool index. Keep it out of messages and callbacks.
+type toolCallDelta struct {
+	ToolCall
+	Index json.RawMessage `json:"index"`
+}
+
 // StreamedChatResponsePayload is a chunk from the stream.
 type StreamedChatResponsePayload struct {
 	ID      string  `json:"id,omitempty"`
@@ -461,7 +468,7 @@ type StreamedChatResponsePayload struct {
 			Content      string        `json:"content,omitempty"`
 			FunctionCall *FunctionCall `json:"function_call,omitempty"`
 			// ToolCalls is a list of tools that were called in the message.
-			ToolCalls []*ToolCall `json:"tool_calls,omitempty"`
+			ToolCalls []*toolCallDelta `json:"tool_calls,omitempty"`
 			// This field is only used with the deepseek-reasoner model and represents the reasoning contents of the assistant message before the final answer.
 			ReasoningContent string `json:"reasoning_content,omitempty"`
 		} `json:"delta,omitempty"`
@@ -653,14 +660,30 @@ func streamProtocolError(format string, args ...any) *llms.Error {
 	return llms.NewError(llms.ErrCodeUnknown, "openai", fmt.Sprintf(format, args...))
 }
 
-func getStreamChoice(choices map[int]*ChatCompletionChoice, raw json.Number, requireIndex bool) (*ChatCompletionChoice, error) {
+type streamChoice struct {
+	ChatCompletionChoice
+	tools   []*streamTool
+	byIndex map[int]*streamTool
+}
+
+type streamTool struct {
+	ToolCall
+	indexed bool
+}
+
+func parseStreamIndex(raw string) (int, bool) {
+	// Check decimal digits directly so a fraction cannot round to a valid index.
+	whole, fraction, _ := strings.Cut(raw, ".")
+	index, err := strconv.Atoi(whole)
+	return index, err == nil && index >= 0 && strings.TrimLeft(fraction, "0") == ""
+}
+
+func getStreamChoice(choices map[int]*streamChoice, raw json.Number, requireIndex bool) (*streamChoice, error) {
 	index := 0
 	if raw != "" {
-		// Check decimal digits directly so a fraction cannot round to a valid index.
-		whole, fraction, _ := strings.Cut(raw.String(), ".")
-		var err error
-		index, err = strconv.Atoi(whole)
-		if err != nil || index < 0 || strings.TrimLeft(fraction, "0") != "" {
+		var valid bool
+		index, valid = parseStreamIndex(raw.String())
+		if !valid {
 			return nil, streamProtocolError("invalid choice index %s in chat stream", raw)
 		}
 	} else if requireIndex {
@@ -668,7 +691,7 @@ func getStreamChoice(choices map[int]*ChatCompletionChoice, raw json.Number, req
 	}
 
 	if choices[index] == nil {
-		choices[index] = &ChatCompletionChoice{Index: index}
+		choices[index] = &streamChoice{ChatCompletionChoice: ChatCompletionChoice{Index: index}}
 	}
 	return choices[index], nil
 }
@@ -680,7 +703,7 @@ func combineStreamingChatResponse(
 ) (*ChatCompletionResponse, error) {
 	var (
 		response     ChatCompletionResponse
-		choices      = make(map[int]*ChatCompletionChoice)
+		choices      = make(map[int]*streamChoice)
 		requireIndex = payload.N > 1
 	)
 
@@ -717,10 +740,10 @@ func combineStreamingChatResponse(
 				chunk = updateFunctionCall(&current.Message, choice.Delta.FunctionCall)
 			}
 			if len(choice.Delta.ToolCalls) > 0 {
-				if slices.Contains(choice.Delta.ToolCalls, nil) {
-					return nil, streamProtocolError("choice %d in chat stream contains a null tool call", current.Index)
+				chunk, err = current.updateToolCalls(choice.Delta.ToolCalls)
+				if err != nil {
+					return nil, err
 				}
-				chunk, current.Message.ToolCalls = updateToolCalls(current.Message.ToolCalls, choice.Delta.ToolCalls)
 			}
 
 			// Callbacks have no choice index, so keep their output on a single completion.
@@ -747,7 +770,8 @@ func combineStreamingChatResponse(
 		if choice == nil {
 			return nil, streamProtocolError("missing choice %d in chat stream", i)
 		}
-		response.Choices[i] = choice
+		choice.finishToolCalls()
+		response.Choices[i] = &choice.ChatCompletionChoice
 	}
 	return &response, nil
 }
@@ -763,29 +787,116 @@ func updateFunctionCall(message *ChatMessage, delta *FunctionCall) []byte {
 	return chunk
 }
 
-func updateToolCalls(tools []ToolCall, delta []*ToolCall) ([]byte, []ToolCall) {
-	if len(delta) == 0 {
-		return []byte{}, tools
-	}
-	for _, t := range delta {
-		// if we have arguments append to the last Tool call
-		if t.Type == `` && t.Function.Arguments != `` {
-			lindex := len(tools) - 1
-			if lindex < 0 {
-				continue
-			}
-
-			tools[lindex].Function.Arguments += t.Function.Arguments
+// Match an explicit ID, or, for an anonymous continuation, the only call
+// that has not yet received an index.
+func (c *streamChoice) uniqueTool(id string) *streamTool {
+	var match *streamTool
+	for _, tool := range c.tools {
+		if (id != "" && tool.ID != id) || (id == "" && tool.indexed) {
 			continue
 		}
+		if match != nil {
+			return nil
+		}
+		match = tool
+	}
+	return match
+}
 
-		// Otherwise, this is a new tool call, append that to the stack
-		tools = append(tools, *t)
+func (c *streamChoice) addUnindexedTool(t *toolCallDelta) {
+	if t.Type != "" || t.Function.Arguments == "" {
+		c.tools = append(c.tools, &streamTool{ToolCall: t.ToolCall})
+		return
+	}
+	// Preserve the last-call fallback unless the fragment identifies a unique call.
+	var call *streamTool
+	if t.ID != "" {
+		call = c.uniqueTool(t.ID)
+	}
+	if call == nil && len(c.tools) > 0 {
+		call = c.tools[len(c.tools)-1]
+	}
+	if call != nil {
+		call.Function.Arguments += t.Function.Arguments
+	}
+}
+
+func (c *streamChoice) indexedTool(t *toolCallDelta) (*streamTool, error) {
+	index, valid := parseStreamIndex(string(t.Index))
+	if !valid {
+		return nil, streamProtocolError("invalid tool call index %s in choice %d", t.Index, c.Index)
+	}
+	if call := c.byIndex[index]; call != nil {
+		if t.ID != "" && call.ID != "" && call.ID != t.ID {
+			return nil, streamProtocolError("conflicting tool call IDs at index %d in choice %d", index, c.Index)
+		}
+		return call, nil
 	}
 
-	chunk, _ := json.Marshal(delta) // nolint:errchkjson
+	// A provider may add the index after starting a call without one.
+	var call *streamTool
+	argumentsOnly := t.Type == "" && t.Function.Name == "" && t.Function.Arguments != ""
+	if len(c.tools) > len(c.byIndex) && (t.ID != "" || argumentsOnly) {
+		call = c.uniqueTool(t.ID)
+	}
+	if call == nil || call.indexed {
+		call = &streamTool{}
+		c.tools = append(c.tools, call)
+	}
+	if c.byIndex == nil {
+		c.byIndex = make(map[int]*streamTool)
+	}
+	call.indexed = true
+	c.byIndex[index] = call
+	return call, nil
+}
 
-	return chunk, tools
+func (call *streamTool) merge(t *toolCallDelta) {
+	// Identical name fragments can be meaningful until the provider repeats
+	// the call ID or has started sending arguments.
+	repeatedID := t.ID != "" && t.ID == call.ID
+	if call.Function.Name != t.Function.Name || (!repeatedID && call.Function.Arguments == "") {
+		call.Function.Name += t.Function.Name
+	}
+	call.Function.Arguments += t.Function.Arguments
+	if t.ID != "" {
+		call.ID = t.ID
+	}
+	if t.Type != "" {
+		call.Type = t.Type
+	}
+}
+
+func (c *streamChoice) updateToolCalls(delta []*toolCallDelta) ([]byte, error) {
+	chunks := make([]*ToolCall, 0, len(delta))
+	for _, t := range delta {
+		if t == nil {
+			return nil, streamProtocolError("choice %d in chat stream contains a null tool call", c.Index)
+		}
+		chunks = append(chunks, &t.ToolCall)
+		if len(t.Index) == 0 || string(t.Index) == "null" {
+			c.addUnindexedTool(t)
+			continue
+		}
+		call, err := c.indexedTool(t)
+		if err != nil {
+			return nil, err
+		}
+		call.merge(t)
+	}
+	return json.Marshal(chunks)
+}
+
+func (c *streamChoice) finishToolCalls() {
+	// Sort only indexed slots, keeping unindexed calls in their original positions.
+	indices := slices.Sorted(maps.Keys(c.byIndex))
+	for _, call := range c.tools {
+		if call.indexed {
+			call = c.byIndex[indices[0]]
+			indices = indices[1:]
+		}
+		c.Message.ToolCalls = append(c.Message.ToolCalls, call.ToolCall)
+	}
 }
 
 // StreamingChatResponseTools is a helper function to append tool calls to the stack.
