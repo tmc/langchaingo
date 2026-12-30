@@ -308,6 +308,32 @@ func TestGoogleAIWithStreaming(t *testing.T) {
 	assert.True(t, catRelated, "Response should contain cat-related content")
 }
 
+func TestGenerateContentToolCallsPerCandidate(t *testing.T) {
+	t.Parallel()
+	model := newTestModel(t, func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		const body = `{"candidates":[
+			{"index":0,"content":{"parts":[{"functionCall":{"name":"weather"}},{"functionCall":{"name":"traffic"}}]}},
+			{"index":1,"content":{"parts":[{"text":"stay home"}]}},
+			{"index":2,"content":{"parts":[{"functionCall":{"name":"transit"}}]}}
+		]}`
+		return jsonStreamResponse(io.NopCloser(strings.NewReader(body))), nil
+	})
+
+	resp, err := model.GenerateContent(t.Context(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "How should I get to work?"),
+	}, llms.WithCandidateCount(3))
+	require.NoError(t, err)
+	require.Len(t, resp.Choices, 3)
+	require.Len(t, resp.Choices[0].ToolCalls, 2)
+	assert.Equal(t, "weather", resp.Choices[0].ToolCalls[0].FunctionCall.Name)
+	assert.Equal(t, "traffic", resp.Choices[0].ToolCalls[1].FunctionCall.Name)
+	assert.Equal(t, "stay home", resp.Choices[1].Content)
+	assert.Empty(t, resp.Choices[1].ToolCalls)
+	require.Len(t, resp.Choices[2].ToolCalls, 1)
+	assert.Equal(t, "transit", resp.Choices[2].ToolCalls[0].FunctionCall.Name)
+}
+
 func TestGoogleAIWithTools(t *testing.T) {
 
 	llm := newHTTPRRClient(t)

@@ -2,17 +2,21 @@ package vertex
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/vertexai/genai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/httputil"
 	"github.com/tmc/langchaingo/internal/httprr"
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/googleai"
+	"google.golang.org/api/option"
 )
 
 func newHTTPRRClient(t *testing.T, opts ...googleai.Option) *Vertex {
@@ -217,6 +221,41 @@ func TestVertexWithStreaming(t *testing.T) {
 	assert.NotEmpty(t, resp.Choices)
 	assert.NotEmpty(t, streamedContent)
 	assert.Contains(t, streamedContent, "robot")
+}
+
+func TestGenerateContentToolCallsPerCandidate(t *testing.T) {
+	t.Parallel()
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		const body = `{"candidates":[
+			{"index":0,"content":{"parts":[{"functionCall":{"name":"weather"}},{"functionCall":{"name":"traffic"}}]}},
+			{"index":1,"content":{"parts":[{"text":"stay home"}]}},
+			{"index":2,"content":{"parts":[{"functionCall":{"name":"transit"}}]}}
+		]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	client, err := genai.NewClient(t.Context(), "test-project", "us-central1", genai.WithREST(),
+		option.WithoutAuthentication(), option.WithHTTPClient(&http.Client{Transport: transport}))
+	require.NoError(t, err)
+	model := &Vertex{client: client, opts: googleai.DefaultOptions()}
+	defer model.Close()
+
+	resp, err := model.GenerateContent(t.Context(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "How should I get to work?"),
+	}, llms.WithCandidateCount(3))
+	require.NoError(t, err)
+	require.Len(t, resp.Choices, 3)
+	require.Len(t, resp.Choices[0].ToolCalls, 2)
+	assert.Equal(t, "weather", resp.Choices[0].ToolCalls[0].FunctionCall.Name)
+	assert.Equal(t, "traffic", resp.Choices[0].ToolCalls[1].FunctionCall.Name)
+	assert.Equal(t, "stay home", resp.Choices[1].Content)
+	assert.Empty(t, resp.Choices[1].ToolCalls)
+	require.Len(t, resp.Choices[2].ToolCalls, 1)
+	assert.Equal(t, "transit", resp.Choices[2].ToolCalls[0].FunctionCall.Name)
 }
 
 func TestVertexWithTools(t *testing.T) {
