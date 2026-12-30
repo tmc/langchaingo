@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -47,8 +46,6 @@ func (m *testEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, 
 }
 
 func TestNew(t *testing.T) {
-	t.Parallel()
-
 	tests := []struct {
 		name        string
 		envVars     map[string]string
@@ -115,11 +112,8 @@ func TestNew(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Set environment variables
-			for k, v := range tt.envVars {
-				os.Setenv(k, v)
-				defer os.Unsetenv(k)
-			}
+			t.Setenv(EnvironmentVariableEndpoint, tt.envVars[EnvironmentVariableEndpoint])
+			t.Setenv(EnvironmentVariableAPIKey, tt.envVars[EnvironmentVariableAPIKey])
 
 			store, err := New(tt.opts...)
 
@@ -1001,8 +995,6 @@ func TestWithOptions(t *testing.T) {
 }
 
 func TestEnvironmentVariableHandling(t *testing.T) {
-	t.Parallel()
-
 	tests := []struct {
 		name        string
 		envVars     map[string]string
@@ -1051,11 +1043,8 @@ func TestEnvironmentVariableHandling(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Set environment variables
-			for k, v := range tt.envVars {
-				os.Setenv(k, v)
-				defer os.Unsetenv(k)
-			}
+			t.Setenv(EnvironmentVariableEndpoint, tt.envVars[EnvironmentVariableEndpoint])
+			t.Setenv(EnvironmentVariableAPIKey, tt.envVars[EnvironmentVariableAPIKey])
 
 			store, err := New(tt.options...)
 
