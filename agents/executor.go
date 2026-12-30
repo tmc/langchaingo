@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/tools"
+	"golang.org/x/sync/semaphore"
 )
 
 const _intermediateStepsOutputKey = "intermediateSteps"
@@ -22,6 +24,7 @@ type Executor struct {
 	ErrorHandler     *ParserErrorHandler
 
 	MaxIterations           int
+	MaxConcurrentToolCalls  int
 	ReturnIntermediateSteps bool
 }
 
@@ -41,6 +44,7 @@ func NewExecutor(agent Agent, opts ...Option) *Executor {
 		Agent:                   agent,
 		Memory:                  options.memory,
 		MaxIterations:           options.maxIterations,
+		MaxConcurrentToolCalls:  options.maxConcurrentToolCalls,
 		ReturnIntermediateSteps: options.returnIntermediateSteps,
 		CallbacksHandler:        options.callbacksHandler,
 		ErrorHandler:            options.errorHandler,
@@ -110,46 +114,87 @@ func (e *Executor) doIteration( // nolint
 		return steps, e.getReturn(finish, steps), nil
 	}
 
+	if e.MaxConcurrentToolCalls > 1 && len(actions) > 1 {
+		batch, err := e.doParallelActions(ctx, nameToTool, actions)
+		return append(steps, batch...), nil, err
+	}
+
 	for _, action := range actions {
 		if err := ctx.Err(); err != nil {
 			return steps, nil, err
 		}
-		steps, err = e.doAction(ctx, steps, nameToTool, action)
+		e.notifyAction(ctx, action)
+		step, err := callTool(ctx, nameToTool, action)
 		if err != nil {
-			return steps, nil, err
+			return nil, nil, err
 		}
+		steps = append(steps, step)
 	}
 
 	return steps, nil, nil
 }
 
-func (e *Executor) doAction(
+func (e *Executor) doParallelActions(
 	ctx context.Context,
-	steps []schema.AgentStep,
 	nameToTool map[string]tools.Tool,
-	action schema.AgentAction,
+	actions []schema.AgentAction,
 ) ([]schema.AgentStep, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	steps := make([]schema.AgentStep, len(actions))
+	slots := semaphore.NewWeighted(int64(e.MaxConcurrentToolCalls))
+	var wg sync.WaitGroup
+	for i, action := range actions {
+		if err := slots.Acquire(ctx, 1); err != nil {
+			break
+		}
+		// Notify in plan order, even when tools finish out of order.
+		e.notifyAction(ctx, action)
+		wg.Go(func() {
+			defer slots.Release(1)
+			if ctx.Err() != nil {
+				return
+			}
+			step, err := callTool(ctx, nameToTool, action)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			steps[i] = step
+		})
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return steps, nil
+}
+
+func (e *Executor) notifyAction(ctx context.Context, action schema.AgentAction) {
 	if e.CallbacksHandler != nil {
 		e.CallbacksHandler.HandleAgentAction(ctx, action)
 	}
+}
 
+func callTool(ctx context.Context, nameToTool map[string]tools.Tool, action schema.AgentAction) (schema.AgentStep, error) {
 	tool, ok := nameToTool[strings.ToUpper(action.Tool)]
 	if !ok {
-		return append(steps, schema.AgentStep{
+		return schema.AgentStep{
 			Action:      action,
 			Observation: fmt.Sprintf("%s is not a valid tool, try another one", action.Tool),
-		}), nil
+		}, nil
 	}
 
 	observation, err := tool.Call(ctx, strings.TrimSuffix(action.ToolInput, "\nObservation:"))
 	if err != nil {
-		return nil, err
+		return schema.AgentStep{}, err
 	}
 
-	return append(steps, schema.AgentStep{
+	return schema.AgentStep{
 		Action:      action,
 		Observation: observation,
-	}), nil
+	}, nil
 }
 
 func (e *Executor) getReturn(finish *schema.AgentFinish, steps []schema.AgentStep) map[string]any {
