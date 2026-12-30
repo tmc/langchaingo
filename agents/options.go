@@ -14,6 +14,7 @@ type Options struct {
 	callbacksHandler        callbacks.Handler
 	errorHandler            *ParserErrorHandler
 	maxIterations           int
+	maxConcurrentToolCalls  int
 	returnIntermediateSteps bool
 	outputKey               string
 	promptPrefix            string
@@ -93,6 +94,20 @@ func (co Options) getConversationalPrompt(tools []tools.Tool) prompts.PromptTemp
 func WithMaxIterations(iterations int) Option {
 	return func(co *Options) {
 		co.maxIterations = iterations
+	}
+}
+
+// WithMaxConcurrentToolCalls limits how many tool calls from one agent plan
+// the executor can run at once. By default, or for limits less than two, it
+// runs them sequentially. Steps and agent action callbacks stay in plan order.
+// On a tool error, the executor cancels the other concurrent calls and waits
+// for them to return before reporting the error.
+//
+// Only enable concurrency for independent actions. Tools and any callbacks
+// they invoke must be safe for concurrent use, including calls to the same tool.
+func WithMaxConcurrentToolCalls(limit int) Option {
+	return func(co *Options) {
+		co.maxConcurrentToolCalls = limit
 	}
 }
 
