@@ -104,10 +104,7 @@ func (e *Executor) doIteration( // nolint
 	}
 
 	if finish != nil {
-		if e.CallbacksHandler != nil {
-			e.CallbacksHandler.HandleAgentFinish(ctx, *finish)
-		}
-		return steps, e.getReturn(finish, steps), nil
+		return steps, e.finish(ctx, finish, steps), nil
 	}
 
 	for _, action := range actions {
@@ -120,7 +117,31 @@ func (e *Executor) doIteration( // nolint
 		}
 	}
 
-	return steps, nil, nil
+	// A batch of tool results still needs the agent to combine them.
+	if len(actions) != 1 {
+		return steps, nil, nil
+	}
+	last := steps[len(steps)-1]
+	tool, ok := nameToTool[strings.ToUpper(last.Action.Tool)].(tools.DirectReturnTool)
+	if !ok || !tool.ReturnDirect() {
+		return steps, nil, nil
+	}
+	keys := e.GetOutputKeys()
+	if len(keys) != 1 {
+		return steps, nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return steps, nil, err
+	}
+	finish = &schema.AgentFinish{ReturnValues: map[string]any{keys[0]: last.Observation}}
+	return steps, e.finish(ctx, finish, steps), nil
+}
+
+func (e *Executor) finish(ctx context.Context, finish *schema.AgentFinish, steps []schema.AgentStep) map[string]any {
+	if e.CallbacksHandler != nil {
+		e.CallbacksHandler.HandleAgentFinish(ctx, *finish)
+	}
+	return e.getReturn(finish, steps)
 }
 
 func (e *Executor) doAction(
