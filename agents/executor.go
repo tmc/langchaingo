@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 
 	"github.com/tmc/langchaingo/callbacks"
@@ -187,30 +186,21 @@ func (e *Executor) preparePlan(
 	inputValues map[string]any,
 	options ...chains.ChainCallOption,
 ) (planStep, error) {
-	agent, _ := e.Agent.(*OpenAIFunctionsAgent)
-	var values map[string]any
+	agent := e.Agent
 	inputs := make(map[string]string, len(inputValues))
 	for key, value := range inputValues {
 		if text, ok := value.(string); ok {
 			inputs[key] = text
 			continue
 		}
-		history, ok := messageHistory(agent, key, value)
+		bound, ok := bindMessageHistory(agent, key, value)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrExecutorInputNotString, key)
 		}
-		if values == nil {
-			values = maps.Clone(inputValues)
-		}
-		values[key] = history
-	}
-	if values != nil {
-		return func(steps []schema.AgentStep) ([]schema.AgentAction, *schema.AgentFinish, error) {
-			return agent.plan(ctx, steps, values, options...)
-		}, nil
+		agent = bound
 	}
 	return func(steps []schema.AgentStep) ([]schema.AgentAction, *schema.AgentFinish, error) {
-		return e.Agent.Plan(ctx, steps, inputs, options...)
+		return agent.Plan(ctx, steps, inputs, options...)
 	}, nil
 }
 

@@ -54,10 +54,15 @@ func TestOpenAIFunctionsAgentToolHistory(t *testing.T) {
 		ID: "previous", Type: "function",
 		FunctionCall: &llms.FunctionCall{Name: "weather", Arguments: `{"city":"Rome"}`},
 	}
+	wind := llms.ToolCall{
+		ID: "wind", Type: "function",
+		FunctionCall: &llms.FunctionCall{Name: "wind", Arguments: `{"city":"Rome"}`},
+	}
 	history := memory.NewChatMessageHistory(memory.WithPreviousMessages([]llms.ChatMessage{
 		llms.HumanChatMessage{Content: "Weather in Rome?"},
-		&llms.AIChatMessage{Content: "Checking.", ToolCalls: []llms.ToolCall{call}},
+		&llms.AIChatMessage{Content: "Checking.", ToolCalls: []llms.ToolCall{call, wind}},
 		&llms.ToolChatMessage{ID: "previous", Content: "12 C"},
+		llms.ToolChatMessage{ID: "wind", Content: "calm"},
 		llms.AIChatMessage{Content: "12 degrees."},
 	}))
 	executor := agents.NewExecutor(agent, agents.WithMemory(memory.NewConversationBuffer(
@@ -69,11 +74,59 @@ func TestOpenAIFunctionsAgentToolHistory(t *testing.T) {
 	require.Equal(t, []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, "You are a helpful AI assistant."),
 		llms.TextParts(llms.ChatMessageTypeHuman, "Weather in Rome?"),
-		{Role: llms.ChatMessageTypeAI, Parts: []llms.ContentPart{llms.TextPart("Checking."), call}},
+		{Role: llms.ChatMessageTypeAI, Parts: []llms.ContentPart{llms.TextPart("Checking."), call, wind}},
 		{Role: llms.ChatMessageTypeTool, Parts: []llms.ContentPart{llms.ToolCallResponse{ToolCallID: "previous", Content: "12 C"}}},
+		{Role: llms.ChatMessageTypeTool, Parts: []llms.ContentPart{llms.ToolCallResponse{ToolCallID: "wind", Content: "calm"}}},
 		llms.TextParts(llms.ChatMessageTypeAI, "12 degrees."),
 		llms.TextParts(llms.ChatMessageTypeHuman, "And Paris?"),
 	}, model.LastMessages)
+}
+
+func TestOpenAIFunctionsAgentNestedHistory(t *testing.T) {
+	t.Parallel()
+	model := &llmtest.MockLLM{}
+	inner := prompts.NewChatPromptTemplate([]prompts.MessageFormatter{
+		prompts.NewSystemMessagePromptTemplate("Past conversation", nil),
+		&prompts.MessagesPlaceholder{VariableName: "history"},
+	})
+	outer := prompts.NewChatPromptTemplate([]prompts.MessageFormatter{&inner})
+	agent := agents.NewOpenAIFunctionsAgent(model, nil,
+		agents.NewOpenAIOption().WithExtraMessages([]prompts.MessageFormatter{outer}),
+	)
+	executor := agents.NewExecutor(agent)
+	for _, name := range []string{"Kim", "Alex"} {
+		_, err := chains.Call(t.Context(), executor, map[string]any{
+			"input":   "What is my name?",
+			"history": []llms.ChatMessage{llms.HumanChatMessage{Content: name}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []llms.MessageContent{
+			llms.TextParts(llms.ChatMessageTypeSystem, "You are a helpful AI assistant."),
+			llms.TextParts(llms.ChatMessageTypeSystem, "Past conversation"),
+			llms.TextParts(llms.ChatMessageTypeHuman, name),
+			llms.TextParts(llms.ChatMessageTypeHuman, "What is my name?"),
+		}, model.LastMessages)
+	}
+}
+
+func TestOpenAIFunctionsAgentRejectsNilHistoryTemplate(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []prompts.MessageFormatter{
+		(*prompts.ChatPromptTemplate)(nil), (*prompts.MessagesPlaceholder)(nil),
+	} {
+		model := &llmtest.MockLLM{}
+		agent := agents.NewOpenAIFunctionsAgent(model, nil,
+			agents.NewOpenAIOption().WithExtraMessages([]prompts.MessageFormatter{
+				prompts.NewChatPromptTemplate([]prompts.MessageFormatter{invalid}),
+			}),
+		)
+		executor := agents.NewExecutor(agent, agents.WithMemory(
+			memory.NewConversationBuffer(memory.WithReturnMessages(true)),
+		))
+		_, err := chains.Run(t.Context(), executor, "hello")
+		require.ErrorIs(t, err, agents.ErrExecutorInputNotString)
+		require.Zero(t, model.GenerateCount)
+	}
 }
 
 func TestExecutorRejectsInvalidMessageInputs(t *testing.T) {
@@ -94,7 +147,23 @@ func TestExecutorRejectsInvalidMessageInputs(t *testing.T) {
 			prompts.NewHumanMessagePromptTemplate("{{.history}}", []string{"history"}),
 		}),
 	)
+	nestedText := prompts.NewChatPromptTemplate([]prompts.MessageFormatter{
+		prompts.NewHumanMessagePromptTemplate("{{.history}}", []string{"history"}),
+	})
+	mixed := agents.NewOpenAIFunctionsAgent(model, nil,
+		agents.NewOpenAIOption().WithExtraMessages([]prompts.MessageFormatter{
+			prompts.MessagesPlaceholder{VariableName: "history"}, &nestedText,
+		}),
+	)
 	messages := []llms.ChatMessage{llms.HumanChatMessage{Content: "hello"}}
+	fn := &llms.FunctionCall{Name: "weather", Arguments: `{"city":"Rome"}`}
+	invalid := llms.AIChatMessage{ToolCalls: []llms.ToolCall{
+		{ID: "first", Type: "function", FunctionCall: fn},
+		{ID: "second", Type: "function"},
+	}}
+	missing := &llms.AIChatMessage{Content: "Checking.", ToolCalls: []llms.ToolCall{{ID: "first", Type: "function"}}}
+	legacy := llms.AIChatMessage{FunctionCall: fn}
+	response := llms.FunctionChatMessage{Name: "weather", Content: "12 C"}
 	for _, tc := range []struct {
 		name  string
 		agent agents.Agent
@@ -106,8 +175,15 @@ func TestExecutorRejectsInvalidMessageInputs(t *testing.T) {
 		{"undeclared key", agent, "unknown", messages},
 		{"wrong list type", agent, "history", []string{"hello"}},
 		{"text placeholder", textOnly, "history", messages},
+		{"mixed placeholder", mixed, "history", messages},
 		{"missing message", agent, "history", []llms.ChatMessage{nil}},
 		{"nil message pointer", agent, "history", []llms.ChatMessage{(*llms.AIChatMessage)(nil)}},
+		{"incomplete tool call", agent, "history", []llms.ChatMessage{invalid}},
+		{"incomplete tool call pointer", agent, "history", []llms.ChatMessage{missing}},
+		{"legacy function call", agent, "history", []llms.ChatMessage{legacy}},
+		{"legacy function call pointer", agent, "history", []llms.ChatMessage{&legacy}},
+		{"legacy function result", agent, "history", []llms.ChatMessage{response}},
+		{"legacy function result pointer", agent, "history", []llms.ChatMessage{&response}},
 		{"text agent", agents.NewConversationalAgent(model, nil), "history", messages},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
