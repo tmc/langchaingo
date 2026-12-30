@@ -2,9 +2,15 @@ package googleai
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/jsonschema"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -337,7 +343,7 @@ func TestConvertTools(t *testing.T) { //nolint:funlen // comprehensive test //no
 				Function: &llms.FunctionDefinition{
 					Name:        "test",
 					Description: "test function",
-					Parameters:  "invalid", // should be map[string]any
+					Parameters:  "invalid",
 				},
 			},
 		}
@@ -569,4 +575,120 @@ func TestConvertTools(t *testing.T) { //nolint:funlen // comprehensive test //no
 		assert.Contains(t, customizationsProp.Items.Required, "option")
 		assert.Contains(t, customizationsProp.Items.Required, "value")
 	})
+}
+
+func generateWithTool(t *testing.T, parameters any) (json.RawMessage, error) {
+	t.Helper()
+	var request struct{ Tools json.RawMessage }
+	model := newTestModel(t, func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+			return nil, err
+		}
+		const reply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}`
+		return jsonStreamResponse(io.NopCloser(strings.NewReader(reply))), nil
+	})
+	tool := llms.Tool{
+		Type: "function",
+		Function: &llms.FunctionDefinition{
+			Name:        "schedule",
+			Description: "Schedule events",
+			Parameters:  parameters,
+		},
+	}
+	_, err := model.GenerateContent(context.Background(), []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeHuman, "Schedule a meeting"),
+	}, llms.WithTools([]llms.Tool{tool}))
+	return request.Tools, err
+}
+
+func TestGenerateContentToolParameters(t *testing.T) {
+	t.Parallel()
+	definition := jsonschema.Definition{
+		Type:     jsonschema.Object,
+		Required: []string{"events"},
+		Properties: map[string]jsonschema.Definition{
+			"events": {
+				Type: jsonschema.Array,
+				Items: &jsonschema.Definition{
+					Type:     jsonschema.Object,
+					Required: []string{"name"},
+					Properties: map[string]jsonschema.Definition{
+						"name": {Type: jsonschema.String, Description: "Event name"},
+					},
+				},
+			},
+		},
+	}
+	params := map[string]any{
+		"type":     "object",
+		"required": []string{"events"},
+		"properties": map[string]any{
+			"events": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []string{"name"},
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "Event name"},
+					},
+				},
+			},
+		},
+	}
+	// The REST client encodes object, array and string as 6, 5 and 1.
+	const want = `[{"functionDeclarations":[{
+		"name":"schedule", "description":"Schedule events",
+		"parameters":{"type":6, "required":["events"], "properties":{
+			"events":{"type":5, "items":{"type":6, "required":["name"], "properties":{
+				"name":{"type":1, "description":"Event name"}
+			}}}
+		}}
+	}]}]`
+	for _, tt := range []struct {
+		name       string
+		parameters any
+	}{
+		{"map", params},
+		{"definition", definition},
+		{"pointer", &definition},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tools, err := generateWithTool(t, tt.parameters)
+			require.NoError(t, err)
+			require.JSONEq(t, want, string(tools))
+		})
+	}
+}
+
+func TestGenerateContentToolDefinitionEnum(t *testing.T) {
+	t.Parallel()
+	definition := jsonschema.Definition{
+		Type: jsonschema.Object,
+		Properties: map[string]jsonschema.Definition{
+			"unit": {Type: jsonschema.String, Enum: []string{"day", "week"}},
+		},
+	}
+	tools, err := generateWithTool(t, &definition)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"functionDeclarations":[{
+		"name":"schedule", "description":"Schedule events",
+		"parameters":{"type":6, "properties":{"unit":{"type":1, "enum":["day","week"]}}}
+	}]}]`, string(tools))
+}
+
+func TestGenerateContentUnsupportedToolParameters(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		parameters any
+		wantErr    string
+	}{
+		{(*jsonschema.Definition)(nil), "tool [0]: unsupported type *jsonschema.Definition of Parameters"},
+		{json.RawMessage(`{"type":"object","properties":{}}`), "tool [0]: unsupported type json.RawMessage of Parameters"},
+	} {
+		tools, err := generateWithTool(t, tt.parameters)
+		require.EqualError(t, err, tt.wantErr)
+		require.Nil(t, tools)
+	}
 }
