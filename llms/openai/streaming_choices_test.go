@@ -3,7 +3,6 @@ package openai
 import (
 	"context"
 	"io"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -12,19 +11,9 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
-type choiceStream string
-
-func (s choiceStream) Do(*http.Request) (*http.Response, error) {
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(string(s))),
-	}, nil
-}
-
 func streamChoices(t *testing.T, n int, stream string, callback llms.CallOption) (*llms.ContentResponse, error) {
 	t.Helper()
-	model, err := New(WithToken("test-key"), WithHTTPClient(choiceStream(stream)))
+	model, err := New(WithToken("test-key"), WithHTTPClient(functionCallStream(stream)))
 	require.NoError(t, err)
 	messages := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "Hello")}
 	return model.GenerateContent(t.Context(), messages, llms.WithN(n), callback)
@@ -124,6 +113,51 @@ data: [DONE]
 	assert.Equal(t, &llms.FunctionCall{Name: "lookup", Arguments: "{}"}, resp.Choices[1].FuncCall)
 }
 
+func TestStreamingMixedCallsByChoice(t *testing.T) {
+	t.Parallel()
+
+	// Both choices finish with function_call, but only the first uses legacy deltas.
+	const stream = `data: {"choices":[{"index":1,"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"weather","arguments":"{\"n\":"}}]}},{"index":0,"delta":{"function_call":{"name":"get_","arguments":"{"}}}]}
+
+data: {"choices":[{"index":0,"delta":{"function_call":{"name":"time","arguments":"}"}},"finish_reason":"function_call"},{"index":1,"delta":{"tool_calls":[{"function":{"arguments":"1}"}}]},"finish_reason":"function_call"}]}
+
+data: [DONE]
+
+`
+	var chunks []string
+	resp, err := streamChoices(t, 2, stream, llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+		chunks = append(chunks, string(chunk))
+		return nil
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{`{"name":"get_","arguments":"{"}`, `{"name":"time","arguments":"}"}`}, chunks)
+	require.Len(t, resp.Choices, 2)
+	assert.Equal(t, &llms.FunctionCall{Name: "get_time", Arguments: "{}"}, resp.Choices[0].FuncCall)
+	assert.Empty(t, resp.Choices[0].ToolCalls)
+	require.Len(t, resp.Choices[1].ToolCalls, 1)
+	assert.Equal(t, "function_call", resp.Choices[1].StopReason)
+	assert.Equal(t, &llms.FunctionCall{Name: "weather", Arguments: `{"n":1}`}, resp.Choices[1].FuncCall)
+	assert.Equal(t, resp.Choices[1].ToolCalls[0].FunctionCall, resp.Choices[1].FuncCall)
+}
+
+func TestStreamingMissingFunctionCallInSecondChoice(t *testing.T) {
+	t.Parallel()
+
+	const stream = `data: {"choices":[{"index":0,"delta":{"content":"A"},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"function_call"}]}
+
+data: [DONE]
+
+`
+	var text strings.Builder
+	resp, err := streamChoices(t, 2, stream, llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+		text.Write(chunk)
+		return nil
+	}))
+	require.EqualError(t, err, "openai: choice 1 finished with function_call but returned no function call")
+	assert.Equal(t, "A", text.String())
+	assert.Nil(t, resp)
+}
+
 func TestStreamingIncompleteChoices(t *testing.T) {
 	t.Parallel()
 
@@ -135,7 +169,6 @@ func TestStreamingIncompleteChoices(t *testing.T) {
 		wantErr  string
 	}{
 		{"missing first choice", `{"index":1,"delta":{"content":"alternative"}}`, "", "choice 0"},
-		{"missing function call", first + `{"index":1,"delta":{},"finish_reason":"function_call"}`, "A", "choice 1"},
 		{"null tool call", first + `{"index":1,"delta":{"tool_calls":[null]},"finish_reason":"tool_calls"}`, "A", "choice 1"},
 		{"missing index", first + `{"delta":{"content":"B"},"finish_reason":"length"}`, "A", "choice index"},
 		{"null index", first + `{"index":null,"delta":{"content":"B"},"finish_reason":"length"}`, "A", "choice index"},

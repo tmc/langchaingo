@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,7 +43,7 @@ func compactJSONBody(req *http.Request) error {
 	return nil
 }
 
-func newHTTPRRClient(t *testing.T, opts ...Option) *GoogleAI {
+func openHTTPRR(t *testing.T, extraScrubs ...func(*http.Request) error) (*httprr.RecordReplay, string) {
 	t.Helper()
 
 	// Skip if no recording available and no credentials
@@ -78,6 +80,13 @@ func newHTTPRRClient(t *testing.T, opts ...Option) *GoogleAI {
 	})
 
 	rr.ScrubReq(compactJSONBody)
+	rr.ScrubReq(extraScrubs...)
+	return rr, apiKey
+}
+
+func newHTTPRRClient(t *testing.T, opts ...Option) *GoogleAI {
+	t.Helper()
+	rr, apiKey := openHTTPRR(t)
 
 	// Configure client with httprr. Passing the key keeps the client from
 	// looking for application default credentials during replay.
@@ -475,27 +484,58 @@ func TestGoogleAIMultiModalContent(t *testing.T) {
 }
 
 func TestGoogleAIBatchEmbedding(t *testing.T) {
+	// Scrub x-goog-api-client so Go patch versions with differing digit widths
+	// (e.g. 1.26.0 vs 1.26.12) and updated gax versions replay identically.
+	rr, apiKey := openHTTPRR(t, func(req *http.Request) error {
+		for k := range req.Header {
+			if strings.EqualFold(k, "x-goog-api-client") {
+				delete(req.Header, k)
+			}
+		}
+		return nil
+	})
 
-	llm := newHTTPRRClient(t)
+	var batchSizes []int
+	var seenTexts []string
+	inspectRT := hardeningRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		_ = req.Body.Close()
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		batchTexts := decodeBatchEmbedRequest(t, body, "models/gemini-embedding-001")
+		batchSizes = append(batchSizes, len(batchTexts))
+		seenTexts = append(seenTexts, batchTexts...)
+		return rr.RoundTrip(req)
+	})
 
-	// Test with more than 100 texts to trigger batching
+	llm, err := New(context.Background(),
+		WithRest(),
+		WithHTTPClient(&http.Client{Transport: inspectRT}),
+		WithAPIKey(apiKey),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = llm.Close() })
+
+	// 105 unique texts cross the 100-item Gemini batch limit (100 + 5).
 	texts := make([]string, 105)
 	for i := range texts {
-		texts[i] = "test text " + string(rune('a'+i%26))
+		texts[i] = fmt.Sprintf("test text %03d", i)
 	}
 
 	embeddings, err := llm.CreateEmbedding(context.Background(), texts)
+	require.NoError(t, err)
 
-	if err != nil {
-		// Check if this is a recording mismatch error
-		if strings.Contains(err.Error(), "cached HTTP response not found") {
-			t.Skip("Recording format has changed or is incompatible. Hint: Re-run tests with -httprecord=. to record new HTTP interactions")
-		}
-		require.NoError(t, err)
-	}
-	assert.Len(t, embeddings, 105)
+	assert.Equal(t, []int{100, 5}, batchSizes)
+	assert.Equal(t, texts, seenTexts)
+	require.Len(t, embeddings, 105)
+
+	wantDim := len(embeddings[0])
+	assert.Positive(t, wantDim)
 	for i, emb := range embeddings {
-		assert.NotEmpty(t, emb, "embedding at index %d should not be empty", i)
+		assert.Len(t, emb, wantDim, "embedding at index %d has unexpected dimension", i)
+		if rr.Replaying() {
+			assert.Equal(t, deterministicEmbedding(i, batchReplayDim), emb, "embedding mismatch at index %d", i)
+		}
 	}
 }
 

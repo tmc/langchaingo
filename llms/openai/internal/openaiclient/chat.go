@@ -707,7 +707,7 @@ func combineStreamingChatResponse(
 
 			chunk := []byte(choice.Delta.Content)
 			if choice.Delta.FunctionCall != nil {
-				chunk, current.Message.FunctionCall = updateFunctionCall(current.Message.FunctionCall, choice.Delta.FunctionCall)
+				chunk = updateFunctionCall(&current.Message, choice.Delta.FunctionCall)
 			}
 			if len(choice.Delta.ToolCalls) > 0 {
 				if slices.Contains(choice.Delta.ToolCalls, nil) {
@@ -740,22 +740,20 @@ func combineStreamingChatResponse(
 		if choice == nil {
 			return nil, streamProtocolError("missing choice %d in chat stream", i)
 		}
-		if choice.FinishReason == FinishReasonFunctionCall && choice.Message.FunctionCall == nil {
-			return nil, streamProtocolError("choice %d in chat stream ended with function_call but had no function call", i)
-		}
 		response.Choices[i] = choice
 	}
 	return &response, nil
 }
 
-func updateFunctionCall(call, delta *FunctionCall) ([]byte, *FunctionCall) {
-	if call == nil {
-		call = &FunctionCall{}
+func updateFunctionCall(message *ChatMessage, delta *FunctionCall) []byte {
+	if message.FunctionCall == nil {
+		message.FunctionCall = &FunctionCall{}
 	}
-	call.Name += delta.Name
-	call.Arguments += delta.Arguments
+	message.FunctionCall.Name += delta.Name
+	message.FunctionCall.Arguments += delta.Arguments
+	// Streaming callbacks receive only the current delta, not the accumulated call.
 	chunk, _ := json.Marshal(delta) // nolint:errchkjson
-	return chunk, call
+	return chunk
 }
 
 func updateToolCalls(tools []ToolCall, delta []*ToolCall) ([]byte, []ToolCall) {

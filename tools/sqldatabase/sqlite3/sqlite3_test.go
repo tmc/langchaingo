@@ -60,3 +60,22 @@ func Test(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+func TestQueryReturnsIterationError(t *testing.T) {
+	t.Parallel()
+
+	db, err := sqldatabase.NewSQLDatabaseWithDSN("sqlite3", ":memory:", nil)
+	require.NoError(t, err)
+	defer db.Close()
+
+	// The first row succeeds, then SQLite fails while evaluating the second.
+	const query = "SELECT 1 UNION ALL SELECT abs(-9223372036854775808)"
+	result, err := db.Query(context.Background(), query)
+	require.ErrorContains(t, err, "integer overflow")
+	require.Empty(t, result)
+
+	cols, rows, err := db.Engine.Query(context.Background(), query)
+	require.ErrorContains(t, err, "integer overflow")
+	require.Nil(t, cols)
+	require.Nil(t, rows)
+}

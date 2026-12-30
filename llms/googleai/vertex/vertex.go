@@ -336,6 +336,8 @@ func convertAndStreamFromIterator(
 	candidate := &genai.Candidate{
 		Content: &genai.Content{},
 	}
+	var usage *genai.UsageMetadata
+	var hasCandidate bool
 DoStream:
 	for {
 		resp, err := iter.Next()
@@ -346,19 +348,38 @@ DoStream:
 			return nil, fmt.Errorf("error in stream mode: %w", err)
 		}
 
+		// Each chunk has the totals so far, but MergedResponse keeps the
+		// first ones.
+		if resp.UsageMetadata != nil {
+			usage = resp.UsageMetadata
+		}
+
+		if len(resp.Candidates) == 0 && resp.UsageMetadata != nil && hasCandidate {
+			continue
+		}
 		if len(resp.Candidates) != 1 {
 			return nil, fmt.Errorf("expect single candidate in stream mode; got %v", len(resp.Candidates))
 		}
+		hasCandidate = true
 		respCandidate := resp.Candidates[0]
 
+		if respCandidate.FinishReason != genai.FinishReasonUnspecified {
+			candidate.FinishReason = respCandidate.FinishReason
+		}
+		if len(respCandidate.SafetyRatings) > 0 {
+			candidate.SafetyRatings = respCandidate.SafetyRatings
+		}
+		if respCandidate.CitationMetadata != nil {
+			candidate.CitationMetadata = respCandidate.CitationMetadata
+		}
+
 		if respCandidate.Content == nil {
-			break DoStream
+			continue
 		}
 		candidate.Content.Parts = append(candidate.Content.Parts, respCandidate.Content.Parts...)
-		candidate.Content.Role = respCandidate.Content.Role
-		candidate.FinishReason = respCandidate.FinishReason
-		candidate.SafetyRatings = respCandidate.SafetyRatings
-		candidate.CitationMetadata = respCandidate.CitationMetadata
+		if respCandidate.Content.Role != "" {
+			candidate.Content.Role = respCandidate.Content.Role
+		}
 
 		for _, part := range respCandidate.Content.Parts {
 			if text, ok := part.(genai.Text); ok {
@@ -368,12 +389,11 @@ DoStream:
 			}
 		}
 	}
-	mresp := iter.MergedResponse()
-	if mresp == nil {
+	if iter.MergedResponse() == nil {
 		// The stream ended before any response arrived.
 		return nil, ErrNoContentInResponse
 	}
-	return convertCandidates([]*genai.Candidate{candidate}, mresp.UsageMetadata)
+	return convertCandidates([]*genai.Candidate{candidate}, usage)
 }
 
 // convertTools converts from a list of langchaingo tools to a list of genai
