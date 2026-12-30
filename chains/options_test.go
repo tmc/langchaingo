@@ -7,6 +7,29 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
+func TestGetLLMCallOptionsJSONMode(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		options []ChainCallOption
+		want    bool
+	}{
+		{name: "default"},
+		{name: "enabled", options: []ChainCallOption{WithJSONMode()}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts llms.CallOptions
+			for _, option := range GetLLMCallOptions(tc.options...) {
+				option(&opts)
+			}
+			if opts.JSONMode != tc.want {
+				t.Fatalf("JSONMode = %v, want %v", opts.JSONMode, tc.want)
+			}
+		})
+	}
+}
+
 func TestGetLLMCallOptionsStreamingPresence(t *testing.T) {
 	stream := func(context.Context, []byte) error { return nil }
 

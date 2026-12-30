@@ -64,6 +64,9 @@ type chainCallOption struct {
 	RepetitionPenalty    float64
 	repetitionPenaltySet bool
 
+	// JSON mode is opt-in, so the set flag also represents its value.
+	jsonModeSet bool
+
 	// CallbackHandler is the callback handler for Chain
 	CallbackHandler callbacks.Handler
 }
@@ -156,6 +159,13 @@ func WithStopWords(stopWords []string) ChainCallOption {
 	}
 }
 
+// WithJSONMode requests a JSON response from models that support [llms.WithJSONMode].
+func WithJSONMode() ChainCallOption {
+	return func(o *chainCallOption) {
+		o.jsonModeSet = true
+	}
+}
+
 // WithCallback allows setting a custom Callback Handler.
 func WithCallback(callbackHandler callbacks.Handler) ChainCallOption {
 	return func(o *chainCallOption) {
@@ -210,6 +220,9 @@ func GetLLMCallOptions(options ...ChainCallOption) []llms.CallOption { //nolint:
 	}
 	if opts.repetitionPenaltySet {
 		chainCallOption = append(chainCallOption, llms.WithRepetitionPenalty(opts.RepetitionPenalty))
+	}
+	if opts.jsonModeSet {
+		chainCallOption = append(chainCallOption, llms.WithJSONMode())
 	}
 	if opts.streamingFuncSet {
 		chainCallOption = append(chainCallOption, llms.WithStreamingFunc(opts.StreamingFunc))
