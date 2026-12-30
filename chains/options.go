@@ -92,7 +92,8 @@ func WithTemperature(temperature float64) ChainCallOption {
 	}
 }
 
-// WithStreamingFunc is an option for LLM.Call that allows streaming responses.
+// WithStreamingFunc sets the callback for streamed chunks. An explicit nil
+// clears this callback, including the fallback from WithCallback.
 func WithStreamingFunc(streamingFunc func(ctx context.Context, chunk []byte) error) ChainCallOption {
 	return func(o *chainCallOption) {
 		o.StreamingFunc = streamingFunc
@@ -171,7 +172,7 @@ func GetLLMCallOptions(options ...ChainCallOption) []llms.CallOption { //nolint:
 	for _, option := range options {
 		option(opts)
 	}
-	if opts.StreamingFunc == nil && opts.CallbackHandler != nil {
+	if !opts.streamingFuncSet && opts.CallbackHandler != nil {
 		opts.StreamingFunc = func(ctx context.Context, chunk []byte) error {
 			opts.CallbackHandler.HandleStreamingFunc(ctx, chunk)
 			return nil

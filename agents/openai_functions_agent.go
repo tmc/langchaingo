@@ -80,15 +80,6 @@ func (o *OpenAIFunctionsAgent) Plan(
 	}
 	fullInputs[agentScratchpad] = o.constructScratchPad(intermediateSteps)
 
-	var stream func(ctx context.Context, chunk []byte) error
-
-	if o.CallbacksHandler != nil {
-		stream = func(ctx context.Context, chunk []byte) error {
-			o.CallbacksHandler.HandleStreamingFunc(ctx, chunk)
-			return nil
-		}
-	}
-
 	prompt, err := o.Prompt.FormatPrompt(fullInputs)
 	if err != nil {
 		return nil, nil, err
@@ -149,8 +140,8 @@ func (o *OpenAIFunctionsAgent) Plan(
 		mcList[i] = mc
 	}
 
-	// Build LLM call options, including user-provided options
-	llmOptions := []llms.CallOption{llms.WithFunctions(o.functions()), llms.WithStreamingFunc(stream)}
+	options = append([]chains.ChainCallOption{chains.WithCallback(o.CallbacksHandler)}, options...)
+	llmOptions := []llms.CallOption{llms.WithFunctions(o.functions())}
 	llmOptions = append(llmOptions, chains.GetLLMCallOptions(options...)...)
 
 	result, err := o.LLM.GenerateContent(ctx, mcList, llmOptions...)

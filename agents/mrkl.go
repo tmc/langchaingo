@@ -72,19 +72,9 @@ func (a *OneShotZeroAgent) Plan(
 
 	fullInputs["agent_scratchpad"] = constructMrklScratchPad(intermediateSteps)
 
-	var stream func(ctx context.Context, chunk []byte) error
-
-	if a.CallbacksHandler != nil {
-		stream = func(ctx context.Context, chunk []byte) error {
-			a.CallbacksHandler.HandleStreamingFunc(ctx, chunk)
-			return nil
-		}
-	}
-
-	// Build options for chains.Predict, including user-provided options
 	predictOptions := []chains.ChainCallOption{
 		chains.WithStopWords([]string{"\nObservation:", "\n\tObservation:"}),
-		chains.WithStreamingFunc(stream),
+		chains.WithCallback(a.CallbacksHandler),
 	}
 	predictOptions = append(predictOptions, options...)
 
