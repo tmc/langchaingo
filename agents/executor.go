@@ -48,7 +48,7 @@ func NewExecutor(agent Agent, opts ...Option) *Executor {
 }
 
 func (e *Executor) Call(ctx context.Context, inputValues map[string]any, options ...chains.ChainCallOption) (map[string]any, error) { //nolint:lll
-	inputs, err := inputsToString(inputValues)
+	plan, err := e.preparePlan(ctx, inputValues, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (e *Executor) Call(ctx context.Context, inputValues map[string]any, options
 			return nil, err
 		}
 		var finish map[string]any
-		steps, finish, err = e.doIteration(ctx, steps, nameToTool, inputs, options...)
+		steps, finish, err = e.doIteration(ctx, steps, nameToTool, plan)
 		if finish != nil || err != nil {
 			return finish, err
 		}
@@ -81,10 +81,9 @@ func (e *Executor) doIteration( // nolint
 	ctx context.Context,
 	steps []schema.AgentStep,
 	nameToTool map[string]tools.Tool,
-	inputs map[string]string,
-	options ...chains.ChainCallOption,
+	plan planStep,
 ) ([]schema.AgentStep, map[string]any, error) {
-	actions, finish, err := e.Agent.Plan(ctx, steps, inputs, options...)
+	actions, finish, err := plan(steps)
 	if errors.Is(err, ErrUnableToParseOutput) && e.ErrorHandler != nil {
 		formattedObservation := err.Error()
 		if e.ErrorHandler.Formatter != nil {
@@ -179,18 +178,30 @@ func (e *Executor) GetCallbackHandler() callbacks.Handler { //nolint:ireturn
 	return e.CallbacksHandler
 }
 
-func inputsToString(inputValues map[string]any) (map[string]string, error) {
+type planStep func([]schema.AgentStep) ([]schema.AgentAction, *schema.AgentFinish, error)
+
+// Bind the inputs for this call without changing the string-only Agent.Plan interface.
+func (e *Executor) preparePlan(
+	ctx context.Context,
+	inputValues map[string]any,
+	options ...chains.ChainCallOption,
+) (planStep, error) {
+	agent := e.Agent
 	inputs := make(map[string]string, len(inputValues))
 	for key, value := range inputValues {
-		valueStr, ok := value.(string)
+		if text, ok := value.(string); ok {
+			inputs[key] = text
+			continue
+		}
+		bound, ok := bindMessageHistory(agent, key, value)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrExecutorInputNotString, key)
 		}
-
-		inputs[key] = valueStr
+		agent = bound
 	}
-
-	return inputs, nil
+	return func(steps []schema.AgentStep) ([]schema.AgentAction, *schema.AgentFinish, error) {
+		return agent.Plan(ctx, steps, inputs, options...)
+	}, nil
 }
 
 func getNameToTool(t []tools.Tool) map[string]tools.Tool {

@@ -34,6 +34,10 @@ type OpenAIFunctionsAgent struct {
 var _ Agent = (*OpenAIFunctionsAgent)(nil)
 
 // NewOpenAIFunctionsAgent creates a new OpenAIFunctionsAgent.
+// To include message history, use WithExtraMessages with a [prompts.MessagesPlaceholder]
+// matching the executor's memory key and configure the memory to return messages.
+// Use complete tool calls and tool responses in history. Legacy function calls
+// and results cannot be replayed as a paired tool exchange.
 func NewOpenAIFunctionsAgent(llm llms.Model, tools []tools.Tool, opts ...Option) *OpenAIFunctionsAgent {
 	options := openAIFunctionsDefaultOptions()
 	for _, opt := range opts {
@@ -120,6 +124,9 @@ func (o *OpenAIFunctionsAgent) Plan(
 				}},
 			}
 
+		case historyAssistant:
+			mc = p.messageContent()
+
 		case llms.AIChatMessage:
 			if len(p.ToolCalls) > 0 {
 				toolCallParts := make([]llms.ContentPart, 0, len(p.ToolCalls))
@@ -135,16 +142,10 @@ func (o *OpenAIFunctionsAgent) Plan(
 					Parts: toolCallParts,
 				}
 			} else {
-				mc = llms.MessageContent{
-					Role:  role,
-					Parts: []llms.ContentPart{llms.TextContent{Text: text}},
-				}
+				mc = llms.TextParts(role, text)
 			}
 		default:
-			mc = llms.MessageContent{
-				Role:  role,
-				Parts: []llms.ContentPart{llms.TextContent{Text: text}},
-			}
+			mc = llms.TextParts(role, text)
 		}
 		mcList[i] = mc
 	}
@@ -162,7 +163,7 @@ func (o *OpenAIFunctionsAgent) Plan(
 }
 
 func (o *OpenAIFunctionsAgent) GetInputKeys() []string {
-	chainInputs := o.Prompt.GetInputVariables()
+	chainInputs := promptVariables(o.Prompt)
 
 	// Remove inputs given in plan.
 	agentInput := make([]string, 0, len(chainInputs))
