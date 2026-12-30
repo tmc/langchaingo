@@ -50,6 +50,15 @@ func (l CombiningHandler) HandleChainEnd(ctx context.Context, outputs map[string
 	}
 }
 
+// HandleMemory forwards the result to each callback that implements [MemoryHandler].
+func (l CombiningHandler) HandleMemory(ctx context.Context, op MemoryOperation, err error) {
+	for _, handle := range l.Callbacks {
+		if handler, ok := handle.(MemoryHandler); ok {
+			handler.HandleMemory(ctx, op, err)
+		}
+	}
+}
+
 func (l CombiningHandler) HandleToolStart(ctx context.Context, input string) {
 	for _, handle := range l.Callbacks {
 		handle.HandleToolStart(ctx, input)
