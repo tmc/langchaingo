@@ -17,10 +17,9 @@ Here's what happens in this fun little program:
 
 1. We start by asking the AI about the weather in Chicago.
 2. We give the AI a special tool called `getCurrentWeather` that it can use to check the weather.
-3. The AI recognizes it needs more info and calls the `getCurrentWeather` function.
-4. Our code "executes" this function call (it's just pretend data for this example).
-5. We send the weather info back to the AI.
-6. The AI then gives us a final response about the weather in Chicago!
+3. If the model answers directly, the program prints that answer and stops.
+4. For each tool call, the example returns mock weather for Chicago or reports that weather data is unavailable for other locations.
+5. The program sends all results in one message, in the same order as the calls, and prints the model's reply.
 
 ## Cool Features 🌟
 
@@ -32,11 +31,11 @@ Here's what happens in this fun little program:
 ## How to Run 🏃‍♂️
 
 1. Make sure you have Go installed on your machine.
-2. Set the `GENAI_API_KEY` environment variable with your Google AI API key.
+2. Set the `GOOGLE_API_KEY` environment variable with your Google AI API key.
 3. Run the program with `go run googleai-tool-call-example.go`
 
 ## What You'll See 👀
 
-When you run the program, you'll see the AI's final response after the tool call. It should include a friendly message about the weather in Chicago, based on the information our mock `getCurrentWeather` function provided!
+When the model calls `getCurrentWeather` for Chicago, its reply should reflect the mock result, `64 and sunny`.
 
 Have fun exploring this example and learning about AI tool calls! 🎉🤖

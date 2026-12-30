@@ -25,63 +25,60 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Start by sending an initial question about the weather to the model, adding
-	// "available tools" that include a getCurrentWeather function.
-	// Thoroughout this sample, messageHistory collects the conversation history
-	// with the model - this context is needed to ensure tool calling works
-	// properly.
+	resp, err := askWeather(ctx, llm)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Response:")
+	b, _ := json.MarshalIndent(resp.Choices[0], " ", "  ")
+	fmt.Println(string(b))
+}
+
+func askWeather(ctx context.Context, llm llms.Model) (*llms.ContentResponse, error) {
+	// The model can use getCurrentWeather to answer this question.
 	messageHistory := []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeHuman, "What is the weather like in Chicago?"),
 	}
 	resp, err := llm.GenerateContent(ctx, messageHistory, llms.WithTools(availableTools))
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
+	}
+	calls := resp.Choices[0].ToolCalls
+	if len(calls) == 0 {
+		return resp, nil
 	}
 
-	// Translate the model's response into a MessageContent element that can be
-	// added to messageHistory.
-	respchoice := resp.Choices[0]
-	assistantResponse := llms.TextParts(llms.ChatMessageTypeAI, respchoice.Content)
-	for _, tc := range respchoice.ToolCalls {
-		assistantResponse.Parts = append(assistantResponse.Parts, tc)
-	}
-	messageHistory = append(messageHistory, assistantResponse)
-
-	// "Execute" tool calls by calling requested function
-	for _, tc := range respchoice.ToolCalls {
-		switch tc.FunctionCall.Name {
-		case "getCurrentWeather":
-			var args struct {
-				Location string `json:"location"`
-			}
-			if err := json.Unmarshal([]byte(tc.FunctionCall.Arguments), &args); err != nil {
-				log.Fatal(err)
-			}
-			if strings.Contains(args.Location, "Chicago") {
-				toolResponse := llms.MessageContent{
-					Role: llms.ChatMessageTypeTool,
-					Parts: []llms.ContentPart{
-						llms.ToolCallResponse{
-							Name:    tc.FunctionCall.Name,
-							Content: "64 and sunny",
-						},
-					},
-				}
-				messageHistory = append(messageHistory, toolResponse)
-			}
-		default:
-			log.Fatalf("got unexpected function call: %v", tc.FunctionCall.Name)
+	// Return one result per call, in order, in a single tool message.
+	results := llms.MessageContent{Role: llms.ChatMessageTypeTool}
+	for _, call := range calls {
+		fn := call.FunctionCall
+		if fn == nil || fn.Name != "getCurrentWeather" {
+			return nil, fmt.Errorf("expected a getCurrentWeather function call")
 		}
+
+		var args struct {
+			Location string `json:"location"`
+		}
+		if err := json.Unmarshal([]byte(fn.Arguments), &args); err != nil {
+			return nil, err
+		}
+
+		// This example only has mock weather data for Chicago.
+		weather := "Weather unavailable"
+		city, _, _ := strings.Cut(args.Location, ",")
+		if strings.EqualFold(strings.TrimSpace(city), "Chicago") {
+			weather = "64 and sunny"
+		}
+		results.Parts = append(results.Parts, llms.ToolCallResponse{
+			ToolCallID: call.ID,
+			Name:       fn.Name,
+			Content:    weather,
+		})
 	}
 
-	resp, err = llm.GenerateContent(ctx, messageHistory, llms.WithTools(availableTools))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	fmt.Println("Response after tool call:")
-	b, _ := json.MarshalIndent(resp.Choices[0], " ", "  ")
-	fmt.Println(string(b))
+	messageHistory = append(messageHistory, resp.AssistantMessage(), results)
+	return llm.GenerateContent(ctx, messageHistory, llms.WithTools(availableTools))
 }
 
 // availableTools simulates the tools/functions we're making available for
