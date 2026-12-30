@@ -235,3 +235,23 @@ func TestStreamingChoiceCallbackErrors(t *testing.T) {
 		assert.NotErrorAs(t, err, &protocolErr)
 	}
 }
+
+func TestStreamingChoicesProviderError(t *testing.T) {
+	t.Parallel()
+
+	const stream = `data: {"choices":[{"index":1,"delta":{"content":"alternate"}},{"index":0,"delta":{"content":"partial"}}]}
+
+data: {"error":{"message":"provider unavailable"},"choices":[{"index":0,"delta":{"content":"ignored"}}]}
+
+data: [DONE]
+
+`
+	var text strings.Builder
+	resp, err := streamChoices(t, 2, stream, llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+		text.Write(chunk)
+		return nil
+	}))
+	require.ErrorContains(t, err, "provider unavailable")
+	assert.Nil(t, resp)
+	assert.Equal(t, "partial", text.String())
+}
