@@ -3,12 +3,15 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/cloudflare/internal/cloudflareclient"
 )
@@ -410,5 +413,247 @@ func TestGenerateContentWithErrors(t *testing.T) {
 	// The error should contain the first error message
 	if err.Error() != "Invalid API key" {
 		t.Errorf("GenerateContent() error = %v, want error containing 'Invalid API key'", err)
+	}
+}
+
+type recordingCallbacks struct {
+	callbacks.SimpleHandler
+	events *[]string
+}
+
+func (r recordingCallbacks) HandleLLMGenerateContentStart(_ context.Context, _ []llms.MessageContent) {
+	*r.events = append(*r.events, "start")
+}
+
+func (r recordingCallbacks) HandleLLMGenerateContentEnd(_ context.Context, _ *llms.ContentResponse) {
+	*r.events = append(*r.events, "end")
+}
+
+func TestGenerateContentStreamingOrderAndDoneToken(t *testing.T) {
+	t.Parallel()
+
+	stream := "data: {\"response\":\"print \"}\n\n" +
+		"data: {\"response\":\"[DONE] when \"}\n\n" +
+		"data: {\"response\":\"finished\"}\n\n" +
+		"data: [DONE]\n\n" +
+		"data: {\"response\":\"trailing\"}\n\n"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, stream)
+	}))
+	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("url.Parse() error = %v", err)
+	}
+
+	llm, err := New(
+		WithToken("test-token"),
+		WithAccountID("test-account-id"),
+		WithModel("test-model"),
+		WithCloudflareServerURL(serverURL),
+		WithHTTPClient(server.Client()),
+	)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	var events []string
+	llm.CallbacksHandler = recordingCallbacks{events: &events}
+
+	messages := []llms.MessageContent{
+		{
+			Role:  llms.ChatMessageTypeHuman,
+			Parts: []llms.ContentPart{llms.TextContent{Text: "Explain SSE"}},
+		},
+	}
+
+	resp, err := llm.GenerateContent(
+		context.Background(),
+		messages,
+		llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+			events = append(events, "chunk:"+string(chunk))
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("GenerateContent() error = %v", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("GenerateContent() response = %#v, want 1 choice", resp)
+	}
+	if resp.Choices[0].Content != "" {
+		t.Errorf("Choices[0].Content = %q, want empty string under existing streaming contract", resp.Choices[0].Content)
+	}
+
+	wantEvents := []string{
+		"start",
+		`chunk:{"response":"print "}`,
+		`chunk:{"response":"[DONE] when "}`,
+		`chunk:{"response":"finished"}`,
+		"end",
+	}
+	if !reflect.DeepEqual(events, wantEvents) {
+		t.Errorf("events = %#v, want %#v", events, wantEvents)
+	}
+}
+
+func TestGenerateContentStreamingErrorsSkipEndCallback(t *testing.T) {
+	t.Parallel()
+
+	errCallback := errors.New("callback failed")
+
+	tests := []struct {
+		name       string
+		stream     string
+		chunkErr   error
+		wantErrIs  error
+		wantEvents []string
+	}{
+		{
+			name:   "malformed json chunk",
+			stream: "data: {\"response\":\"ok\"}\n\ndata: {bad\n\ndata: [DONE]\n\n",
+			wantEvents: []string{
+				"start",
+				`chunk:{"response":"ok"}`,
+			},
+		},
+		{
+			name:      "streaming callback error",
+			stream:    "data: {\"response\":\"ok\"}\n\ndata: {\"response\":\"second\"}\n\ndata: [DONE]\n\n",
+			chunkErr:  errCallback,
+			wantErrIs: errCallback,
+			wantEvents: []string{
+				"start",
+				`chunk:{"response":"ok"}`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, tt.stream)
+			}))
+			defer server.Close()
+
+			serverURL, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatalf("url.Parse() error = %v", err)
+			}
+
+			llm, err := New(
+				WithToken("test-token"),
+				WithAccountID("test-account-id"),
+				WithModel("test-model"),
+				WithCloudflareServerURL(serverURL),
+				WithHTTPClient(server.Client()),
+			)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+
+			var events []string
+			llm.CallbacksHandler = recordingCallbacks{events: &events}
+
+			messages := []llms.MessageContent{
+				{
+					Role:  llms.ChatMessageTypeHuman,
+					Parts: []llms.ContentPart{llms.TextContent{Text: "Hello"}},
+				},
+			}
+
+			resp, err := llm.GenerateContent(
+				context.Background(),
+				messages,
+				llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+					events = append(events, "chunk:"+string(chunk))
+					return tt.chunkErr
+				}),
+			)
+			if err == nil {
+				t.Fatal("GenerateContent() error = nil, want error")
+			}
+			if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+				t.Errorf("GenerateContent() error = %v, want %v", err, tt.wantErrIs)
+			}
+			if resp != nil {
+				t.Errorf("GenerateContent() response = %#v, want nil", resp)
+			}
+			if !reflect.DeepEqual(events, tt.wantEvents) {
+				t.Errorf("events = %#v, want %#v", events, tt.wantEvents)
+			}
+		})
+	}
+}
+
+func TestGenerateContentStreamingContextCancel(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"response\":\"first\"}\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("url.Parse() error = %v", err)
+	}
+
+	llm, err := New(
+		WithToken("test-token"),
+		WithAccountID("test-account-id"),
+		WithModel("test-model"),
+		WithCloudflareServerURL(serverURL),
+		WithHTTPClient(server.Client()),
+	)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	var events []string
+	llm.CallbacksHandler = recordingCallbacks{events: &events}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	messages := []llms.MessageContent{
+		{
+			Role:  llms.ChatMessageTypeHuman,
+			Parts: []llms.ContentPart{llms.TextContent{Text: "Stream"}},
+		},
+	}
+
+	resp, err := llm.GenerateContent(
+		ctx,
+		messages,
+		llms.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+			events = append(events, "chunk:"+string(chunk))
+			cancel()
+			return nil
+		}),
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("GenerateContent() error = %v, want %v", err, context.Canceled)
+	}
+	if resp != nil {
+		t.Errorf("GenerateContent() response = %#v, want nil", resp)
+	}
+	wantEvents := []string{"start", `chunk:{"response":"first"}`}
+	if !reflect.DeepEqual(events, wantEvents) {
+		t.Errorf("events = %#v, want %#v", events, wantEvents)
 	}
 }

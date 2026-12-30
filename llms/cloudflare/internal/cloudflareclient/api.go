@@ -107,7 +107,9 @@ func (c *Client) GenerateContent(ctx context.Context, request *GenerateContentRe
 			continue
 		}
 
-		stext = strings.TrimPrefix(stext, "data: ")
+		if after, ok := strings.CutPrefix(stext, "data:"); ok {
+			stext = strings.TrimPrefix(after, " ")
+		}
 
 		if strings.TrimSpace(stext) == "[DONE]" {
 			break
@@ -134,6 +136,10 @@ func (c *Client) GenerateContent(ctx context.Context, request *GenerateContentRe
 		if err = request.StreamingFunc(ctx, bts); err != nil {
 			return nil, err
 		}
+	}
+
+	if err = scanner.Err(); err != nil {
+		return nil, err
 	}
 
 	return &GenerateContentResponse{}, nil
