@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/chains"
@@ -34,6 +36,8 @@ type OpenAIFunctionsAgent struct {
 var _ Agent = (*OpenAIFunctionsAgent)(nil)
 
 // NewOpenAIFunctionsAgent creates a new OpenAIFunctionsAgent.
+// To include message history, use WithExtraMessages with a [prompts.MessagesPlaceholder]
+// matching the executor's memory key and configure the memory to return messages.
 func NewOpenAIFunctionsAgent(llm llms.Model, tools []tools.Tool, opts ...Option) *OpenAIFunctionsAgent {
 	options := openAIFunctionsDefaultOptions()
 	for _, opt := range opts {
@@ -67,6 +71,52 @@ func (o *OpenAIFunctionsAgent) functions() []llms.FunctionDefinition {
 	return res
 }
 
+func (o *OpenAIFunctionsAgent) hasMessagePlaceholder(key string) bool {
+	var messages []prompts.MessageFormatter
+	switch prompt := o.Prompt.(type) {
+	case prompts.ChatPromptTemplate:
+		messages = prompt.Messages
+	case *prompts.ChatPromptTemplate:
+		messages = prompt.Messages
+	}
+	for _, msg := range messages {
+		switch msg.(type) {
+		case prompts.MessagesPlaceholder, *prompts.MessagesPlaceholder:
+			if slices.Contains(msg.GetInputVariables(), key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The scratchpad uses AIChatMessage.Content for action logs. Only genuine
+// assistant text from history should accompany tool calls sent to the model.
+type historyAssistant struct{ llms.AIChatMessage }
+
+func messageHistory(agent *OpenAIFunctionsAgent, key string, value any) ([]llms.ChatMessage, bool) {
+	history, ok := value.([]llms.ChatMessage)
+	if !ok || agent == nil || key == agentScratchpad || key == "input" || !agent.hasMessagePlaceholder(key) {
+		return nil, false
+	}
+	history = slices.Clone(history)
+	for i, msg := range history {
+		if v := reflect.ValueOf(msg); msg == nil || (v.Kind() == reflect.Pointer && v.IsNil()) {
+			return nil, false
+		}
+		switch p := msg.(type) {
+		case *llms.AIChatMessage:
+			history[i] = *p
+		case *llms.ToolChatMessage:
+			history[i] = *p
+		}
+		if ai, ok := history[i].(llms.AIChatMessage); ok && ai.Content != "" && len(ai.ToolCalls) > 0 {
+			history[i] = historyAssistant{ai}
+		}
+	}
+	return history, true
+}
+
 // Plan decides what action to take or returns the final result of the input.
 func (o *OpenAIFunctionsAgent) Plan(
 	ctx context.Context,
@@ -78,6 +128,15 @@ func (o *OpenAIFunctionsAgent) Plan(
 	for key, value := range inputs {
 		fullInputs[key] = value
 	}
+	return o.plan(ctx, intermediateSteps, fullInputs, options...)
+}
+
+func (o *OpenAIFunctionsAgent) plan(
+	ctx context.Context,
+	intermediateSteps []schema.AgentStep,
+	fullInputs map[string]any,
+	options ...chains.ChainCallOption,
+) ([]schema.AgentAction, *schema.AgentFinish, error) {
 	fullInputs[agentScratchpad] = o.constructScratchPad(intermediateSteps)
 
 	var stream func(ctx context.Context, chunk []byte) error
@@ -120,6 +179,12 @@ func (o *OpenAIFunctionsAgent) Plan(
 				}},
 			}
 
+		case historyAssistant:
+			mc = llms.TextParts(role, text)
+			for _, call := range p.ToolCalls {
+				mc.Parts = append(mc.Parts, call)
+			}
+
 		case llms.AIChatMessage:
 			if len(p.ToolCalls) > 0 {
 				toolCallParts := make([]llms.ContentPart, 0, len(p.ToolCalls))
@@ -135,16 +200,10 @@ func (o *OpenAIFunctionsAgent) Plan(
 					Parts: toolCallParts,
 				}
 			} else {
-				mc = llms.MessageContent{
-					Role:  role,
-					Parts: []llms.ContentPart{llms.TextContent{Text: text}},
-				}
+				mc = llms.TextParts(role, text)
 			}
 		default:
-			mc = llms.MessageContent{
-				Role:  role,
-				Parts: []llms.ContentPart{llms.TextContent{Text: text}},
-			}
+			mc = llms.TextParts(role, text)
 		}
 		mcList[i] = mc
 	}
