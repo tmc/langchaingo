@@ -1,0 +1,17 @@
+httprr trace v1
+329 625
+POST https://api.fetch.tinyfish.ai/ HTTP/1.1
+Host: api.fetch.tinyfish.ai
+User-Agent: langchaingo-httprr
+Content-Length: 87
+Accept: application/json
+Content-Type: application/json
+X-Api-Key: test-api-key
+X-Tf-Client-Name: langchaingo
+
+{"format":"markdown","urls":["https://example.com","https://example.com/no-such-page"]}HTTP/1.1 200 OK
+Connection: close
+Content-Length: 534
+Content-Type: application/json
+
+{"results":[{"url":"https://example.com","final_url":"https://example.com","title":"Example Domain","description":null,"language":"en","text":"This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.","author":null,"published_date":null,"latency_ms":41.92772600799799,"format":"markdown"}],"errors":[{"url":"https://example.com/no-such-page","error":"page_not_found","status":404}],"request_id":"8168689e-c4e5-4aae-9dd5-0c2980042432"}

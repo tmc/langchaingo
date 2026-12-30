@@ -257,6 +257,7 @@ These are newer features from LangChain Python that represent the current direct
 | Zapier                             | Supported |
 | Metaphor Search                    | Supported |
 | Perplexity Search                  | Supported |
+| TinyFish Search and Fetch          | Supported |
 | Python REPL                        | Not supported |
 | Bash                               | Not supported |
 | File System                        | Not supported |
