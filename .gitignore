@@ -17,6 +17,7 @@ Thumbs.db
 # IDE
 .idea
 .vscode
+.history
 
 # dev
 .env

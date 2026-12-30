@@ -61,9 +61,9 @@ var modelCapabilities = []ModelCapability{
 		SupportsCaching:  false,
 	},
 	// Later reasoning models (o4-mini, dated o-series snapshots, the
-	// GPT-5 series) accept system messages and reasoning_effort.
+	// GPT-5 and GPT-6 series) accept system messages and reasoning_effort.
 	{
-		Pattern:          `(?i)^(o[0-9]+(-.+)?|gpt-5.*)$`,
+		Pattern:          `(?i)^(o[0-9]+(-.+)?|gpt-[56].*)$`,
 		SupportsSystem:   true,
 		SupportsThinking: true,
 		SupportsCaching:  false,

@@ -64,6 +64,10 @@ type chainCallOption struct {
 	RepetitionPenalty    float64
 	repetitionPenaltySet bool
 
+	// Thinking is the thinking/reasoning configuration for an LLM call.
+	Thinking    *llms.ThinkingConfig
+	thinkingSet bool
+
 	// CallbackHandler is the callback handler for Chain
 	CallbackHandler callbacks.Handler
 }
@@ -156,6 +160,14 @@ func WithStopWords(stopWords []string) ChainCallOption {
 	}
 }
 
+// WithThinking will add an option to set the thinking/reasoning configuration for LLM.Call.
+func WithThinking(thinking *llms.ThinkingConfig) ChainCallOption {
+	return func(o *chainCallOption) {
+		o.Thinking = thinking
+		o.thinkingSet = true
+	}
+}
+
 // WithCallback allows setting a custom Callback Handler.
 func WithCallback(callbackHandler callbacks.Handler) ChainCallOption {
 	return func(o *chainCallOption) {
@@ -213,6 +225,9 @@ func GetLLMCallOptions(options ...ChainCallOption) []llms.CallOption { //nolint:
 	}
 	if opts.streamingFuncSet {
 		chainCallOption = append(chainCallOption, llms.WithStreamingFunc(opts.StreamingFunc))
+	}
+	if opts.thinkingSet {
+		chainCallOption = append(chainCallOption, llms.WithThinking(opts.Thinking))
 	}
 
 	return chainCallOption

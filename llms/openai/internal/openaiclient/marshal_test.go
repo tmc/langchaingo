@@ -111,6 +111,22 @@ func TestChatRequest_TemperatureMarshalJSON(t *testing.T) {
 			wantTemperature: false,
 		},
 		{
+			name: "gpt-6 model omits temperature",
+			request: ChatRequest{
+				Model:       "gpt-6-luna",
+				Temperature: 0.7,
+			},
+			wantTemperature: false,
+		},
+		{
+			name: "gpt-6 model omits zero temperature",
+			request: ChatRequest{
+				Model:       "gpt-6.1-terra",
+				Temperature: 0.0,
+			},
+			wantTemperature: false,
+		},
+		{
 			name: "o1 model omits temperature",
 			request: ChatRequest{
 				Model:       "o1-preview",
@@ -309,6 +325,11 @@ func TestIsReasoningModel(t *testing.T) {
 		{"gpt-5-preview", true},
 		{"gpt-5-mini", true},
 		{"gpt-5-turbo", true},
+
+		// GPT-6 models - should be reasoning models
+		{"gpt-6", true},
+		{"gpt-6-luna", true},
+		{"gpt-6.1-terra", true},
 
 		// o1 models - should be reasoning models
 		{"o1-preview", true},
