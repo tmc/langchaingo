@@ -24,6 +24,11 @@ Observation: the result of the action
 Thought: I now know the final answer
 Final Answer: the final answer to the original input question`
 
+	_defaultMrklHistory = `{{with index . "history"}}Previous conversation history:
+{{.}}
+
+{{end}}`
+
 	_defaultMrklSuffix = `Begin!
 
 Question: {{.input}}
@@ -31,6 +36,10 @@ Question: {{.input}}
 )
 
 func createMRKLPrompt(tools []tools.Tool, prefix, instructions, suffix string) prompts.PromptTemplate {
+	// Custom prompt sections may already render history.
+	if prefix == _defaultMrklPrefix && instructions == _defaultMrklFormatInstructions && suffix == _defaultMrklSuffix {
+		suffix = _defaultMrklHistory + suffix
+	}
 	template := strings.Join([]string{prefix, instructions, suffix}, "\n\n")
 
 	return prompts.PromptTemplate{
