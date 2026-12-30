@@ -60,6 +60,9 @@ func (e *Executor) Call(ctx context.Context, inputValues map[string]any, options
 
 	steps := make([]schema.AgentStep, 0)
 	for i := 0; i < e.MaxIterations; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var finish map[string]any
 		steps, finish, err = e.doIteration(ctx, steps, nameToTool, inputs, options...)
 		if finish != nil || err != nil {
@@ -117,6 +120,9 @@ func (e *Executor) doIteration( // nolint
 	}
 
 	for _, action := range actions {
+		if err := ctx.Err(); err != nil {
+			return steps, nil, err
+		}
 		e.notifyAction(ctx, action)
 		step, err := callTool(ctx, nameToTool, action)
 		if err != nil {

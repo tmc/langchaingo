@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/agents"
+	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/internal/httprr"
 	"github.com/tmc/langchaingo/llms/openai"
@@ -24,6 +26,7 @@ type testAgent struct {
 	inputKeys  []string
 	outputKeys []string
 	tools      []tools.Tool
+	onPlan     func()
 
 	recordedIntermediateSteps []schema.AgentStep
 	recordedInputs            map[string]string
@@ -39,6 +42,9 @@ func (a *testAgent) Plan(
 	a.recordedIntermediateSteps = intermediateSteps
 	a.recordedInputs = inputs
 	a.numPlanCalls++
+	if a.onPlan != nil {
+		a.onPlan()
+	}
 
 	return a.actions, a.finish, a.err
 }
@@ -248,4 +254,126 @@ func TestExecutorTrimsObservationSuffix(t *testing.T) {
 
 	// Verify that the tool received the input with "\nObservation:" trimmed off
 	require.Equal(t, "test input", receivedInput, "Tool should receive input with \\nObservation: suffix trimmed")
+}
+
+type cancelingTool struct {
+	mockTool
+	cancel context.CancelFunc
+}
+
+func (m *cancelingTool) Call(ctx context.Context, input string) (string, error) {
+	m.cancel()
+	return m.mockTool.Call(ctx, input)
+}
+
+type recordingCallbackHandler struct {
+	callbacks.SimpleHandler
+	actions  []string
+	finishes int
+}
+
+func (h *recordingCallbackHandler) HandleAgentAction(_ context.Context, action schema.AgentAction) {
+	h.actions = append(h.actions, action.Tool)
+}
+
+func (h *recordingCallbackHandler) HandleAgentFinish(_ context.Context, _ schema.AgentFinish) {
+	h.finishes++
+}
+
+func TestExecutorStopsBetweenActionsOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var first, second string
+	cb := &recordingCallbackHandler{}
+	a := &testAgent{
+		actions: []schema.AgentAction{
+			{Tool: "first", ToolInput: "start"},
+			{Tool: "second", ToolInput: "unexpected"},
+		},
+		tools: []tools.Tool{
+			&cancelingTool{mockTool: mockTool{name: "first", receivedInputPtr: &first}, cancel: cancel},
+			&mockTool{name: "second", receivedInputPtr: &second},
+		},
+	}
+	res, err := agents.NewExecutor(a, agents.WithMaxIterations(1), agents.WithCallbacksHandler(cb)).Call(ctx, nil)
+	require.Equal(t, "start", first)
+	require.Empty(t, second)
+	require.Equal(t, []string{"first"}, cb.actions)
+	require.Zero(t, cb.finishes)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestExecutorSkipsPlanningOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cb := &recordingCallbackHandler{}
+	a := &testAgent{}
+	res, err := agents.NewExecutor(a, agents.WithCallbacksHandler(cb)).Call(ctx, nil)
+	require.Zero(t, a.numPlanCalls)
+	require.Zero(t, cb.finishes)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestExecutorSkipsPlanningOnDeadlineExceeded(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	a := &testAgent{}
+	res, err := agents.NewExecutor(a).Call(ctx, nil)
+	require.Zero(t, a.numPlanCalls)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestExecutorStopsBetweenIterationsOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var first string
+	a := &testAgent{
+		actions: []schema.AgentAction{
+			{Tool: "first", ToolInput: "step1"},
+		},
+		tools: []tools.Tool{
+			&cancelingTool{mockTool: mockTool{name: "first", receivedInputPtr: &first}, cancel: cancel},
+		},
+	}
+	res, err := agents.NewExecutor(a, agents.WithMaxIterations(2)).Call(ctx, nil)
+	require.Equal(t, 1, a.numPlanCalls)
+	require.Equal(t, "step1", first)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestExecutorStopsBeforeFirstActionWhenPlanCancels(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var first string
+	cb := &recordingCallbackHandler{}
+	a := &testAgent{
+		actions: []schema.AgentAction{
+			{Tool: "first", ToolInput: "unexpected"},
+		},
+		tools: []tools.Tool{
+			&mockTool{name: "first", receivedInputPtr: &first},
+		},
+		onPlan: cancel,
+	}
+	res, err := agents.NewExecutor(a, agents.WithMaxIterations(1), agents.WithCallbacksHandler(cb)).Call(ctx, nil)
+	require.Equal(t, 1, a.numPlanCalls)
+	require.Empty(t, first)
+	require.Empty(t, cb.actions)
+	require.Zero(t, cb.finishes)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, context.Canceled)
 }
