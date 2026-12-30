@@ -357,13 +357,6 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 			},
 		}
 
-		// Legacy function call handling
-		if c.FinishReason == "function_call" {
-			choices[i].FuncCall = &llms.FunctionCall{
-				Name:      c.Message.FunctionCall.Name,
-				Arguments: c.Message.FunctionCall.Arguments,
-			}
-		}
 		for _, tool := range c.Message.ToolCalls {
 			choices[i].ToolCalls = append(choices[i].ToolCalls, llms.ToolCall{
 				ID:   tool.ID,
@@ -377,6 +370,14 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 		// populate legacy single-function call field for backwards compatibility
 		if len(choices[i].ToolCalls) > 0 {
 			choices[i].FuncCall = choices[i].ToolCalls[0].FunctionCall
+		} else if c.FinishReason == openaiclient.FinishReasonFunctionCall {
+			if c.Message.FunctionCall == nil {
+				return nil, fmt.Errorf("openai: choice %d finished with function_call but returned no function call", i)
+			}
+			choices[i].FuncCall = &llms.FunctionCall{
+				Name:      c.Message.FunctionCall.Name,
+				Arguments: c.Message.FunctionCall.Arguments,
+			}
 		}
 	}
 	response := &llms.ContentResponse{Choices: choices}

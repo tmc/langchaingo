@@ -122,3 +122,91 @@ func TestChatMessage_MarshalUnmarshal_WithReasoning(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, msg, msg2)
 }
+
+func TestParseStreamingChatResponse_FunctionCall(t *testing.T) {
+	t.Parallel()
+	mockBody := "" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"function_call\":{\"name\":\"get_\",\"arguments\":\"\"}}}]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"function_call\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\"}}}]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"function_call\":{\"arguments\":\"\\\"Boston\\\"}\"}}} ]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"function_call\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	r := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewBufferString(mockBody)),
+	}
+
+	var chunks []string
+	req := &ChatRequest{
+		StreamingFunc: func(_ context.Context, chunk []byte) error {
+			chunks = append(chunks, string(chunk))
+			return nil
+		},
+	}
+
+	resp, err := parseStreamingChatResponse(t.Context(), r, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Choices, 1)
+	assert.Equal(t, FinishReasonFunctionCall, resp.Choices[0].FinishReason)
+	require.NotNil(t, resp.Choices[0].Message.FunctionCall)
+	assert.Equal(t, &FunctionCall{
+		Name:      "get_weather",
+		Arguments: `{"city":"Boston"}`,
+	}, resp.Choices[0].Message.FunctionCall)
+	assert.Equal(t, []string{
+		`{"name":"get_","arguments":""}`,
+		`{"name":"weather","arguments":"{\"city\":"}`,
+		`{"name":"","arguments":"\"Boston\"}"}`,
+		"",
+	}, chunks)
+}
+
+func BenchmarkParseStreamingChatResponse_FunctionCall(b *testing.B) {
+	const mockBody = "" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"function_call\":{\"name\":\"get_\",\"arguments\":\"\"}}}]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"function_call\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\"}}}]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"function_call\":{\"arguments\":\"\\\"Boston\\\"}\"}}} ]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"function_call\"}]}\n\n" +
+		"data: [DONE]\n\n"
+
+	req := &ChatRequest{
+		StreamingFunc: func(_ context.Context, _ []byte) error {
+			return nil
+		},
+	}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		r := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewBufferString(mockBody)),
+		}
+		resp, err := parseStreamingChatResponse(ctx, r, req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if resp.Choices[0].Message.FunctionCall == nil {
+			b.Fatal("expected assembled FunctionCall")
+		}
+	}
+}
+
+func TestCompletedStreamCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var chunk StreamedChatResponsePayload
+	require.NoError(t, json.Unmarshal([]byte(`{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}`), &chunk))
+	ch := make(chan StreamedChatResponsePayload, 1)
+	ch <- chunk
+	close(ch)
+
+	// The reader has finished before the last callback cancels the context.
+	req := &ChatRequest{StreamingFunc: func(context.Context, []byte) error {
+		cancel()
+		return nil
+	}}
+	resp, err := combineStreamingChatResponse(ctx, req, ch)
+	require.NoError(t, err)
+	require.Equal(t, "answer", resp.Choices[0].Message.Content)
+}
