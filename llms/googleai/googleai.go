@@ -308,6 +308,7 @@ func generateFromSingleMessage(
 func sendMessage(ctx context.Context, session *genai.ChatSession, parts ...genai.Part) (*genai.GenerateContentResponse, error) {
 	iter := session.SendMessageStream(ctx, parts...)
 	var usage *genai.UsageMetadata
+	var finishReason genai.FinishReason
 	for {
 		chunk, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
@@ -319,6 +320,9 @@ func sendMessage(ctx context.Context, session *genai.ChatSession, parts ...genai
 		if chunk.UsageMetadata != nil {
 			usage = chunk.UsageMetadata
 		}
+		if len(chunk.Candidates) > 0 && chunk.Candidates[0].FinishReason != genai.FinishReasonUnspecified {
+			finishReason = chunk.Candidates[0].FinishReason
+		}
 	}
 	resp := iter.MergedResponse()
 	if resp == nil {
@@ -326,6 +330,11 @@ func sendMessage(ctx context.Context, session *genai.ChatSession, parts ...genai
 	}
 	// Each chunk has the totals so far, but MergedResponse keeps the first ones.
 	resp.UsageMetadata = usage
+	// MergedResponse overwrites FinishReason on every chunk, so a trailing
+	// usage-only chunk with FinishReasonUnspecified would otherwise clear it.
+	if len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason == genai.FinishReasonUnspecified && finishReason != genai.FinishReasonUnspecified {
+		resp.Candidates[0].FinishReason = finishReason
+	}
 	return resp, nil
 }
 
@@ -386,6 +395,7 @@ func convertAndStreamFromIterator(
 		Content: &genai.Content{},
 	}
 	var usage *genai.UsageMetadata
+	var hasCandidate bool
 DoStream:
 	for {
 		resp, err := iter.Next()
@@ -396,30 +406,39 @@ DoStream:
 			return nil, fmt.Errorf("error in stream mode: %w", err)
 		}
 
-		if len(resp.Candidates) != 1 {
-			return nil, fmt.Errorf("expect single candidate in stream mode; got %v", len(resp.Candidates))
-		}
-		respCandidate := resp.Candidates[0]
-
 		// Each chunk has the totals so far, but MergedResponse keeps the
 		// first ones.
 		if resp.UsageMetadata != nil {
 			usage = resp.UsageMetadata
 		}
 
+		if len(resp.Candidates) == 0 && resp.UsageMetadata != nil && hasCandidate {
+			continue
+		}
+		if len(resp.Candidates) != 1 {
+			return nil, fmt.Errorf("expect single candidate in stream mode; got %v", len(resp.Candidates))
+		}
+		hasCandidate = true
+		respCandidate := resp.Candidates[0]
+
+		if respCandidate.FinishReason != genai.FinishReasonUnspecified {
+			candidate.FinishReason = respCandidate.FinishReason
+		}
+		if len(respCandidate.SafetyRatings) > 0 {
+			candidate.SafetyRatings = respCandidate.SafetyRatings
+		}
+		if respCandidate.CitationMetadata != nil {
+			candidate.CitationMetadata = respCandidate.CitationMetadata
+		}
+		candidate.TokenCount += respCandidate.TokenCount
+
 		if respCandidate.Content == nil {
-			// The last chunk can have a finish reason and no content.
-			if respCandidate.FinishReason != genai.FinishReasonUnspecified {
-				candidate.FinishReason = respCandidate.FinishReason
-			}
-			break DoStream
+			continue
 		}
 		candidate.Content.Parts = append(candidate.Content.Parts, respCandidate.Content.Parts...)
-		candidate.Content.Role = respCandidate.Content.Role
-		candidate.FinishReason = respCandidate.FinishReason
-		candidate.SafetyRatings = respCandidate.SafetyRatings
-		candidate.CitationMetadata = respCandidate.CitationMetadata
-		candidate.TokenCount += respCandidate.TokenCount
+		if respCandidate.Content.Role != "" {
+			candidate.Content.Role = respCandidate.Content.Role
+		}
 
 		for _, part := range respCandidate.Content.Parts {
 			if text, ok := part.(genai.Text); ok {
