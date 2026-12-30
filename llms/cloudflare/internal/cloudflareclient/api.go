@@ -109,7 +109,7 @@ func (c *Client) GenerateContent(ctx context.Context, request *GenerateContentRe
 
 		stext = strings.TrimPrefix(stext, "data: ")
 
-		if strings.Contains(stext, "[DONE]") {
+		if strings.TrimSpace(stext) == "[DONE]" {
 			break
 		}
 
