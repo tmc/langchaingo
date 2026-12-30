@@ -147,6 +147,6 @@ func toString(val any) string {
 	case bool:
 		return strconv.FormatBool(val)
 	default:
-		return fmt.Sprintf("%s", val)
+		return fmt.Sprint(val)
 	}
 }
