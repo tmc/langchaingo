@@ -437,3 +437,267 @@ func Test_parseStreamingMessageResponse_keepsThinkingSignature(t *testing.T) {
 	require.True(t, ok, "content[1] is %T", result.Content[1])
 	assert.Equal(t, map[string]any{"city": "Paris"}, toolUse.Input)
 }
+
+func buildSSEStream(events []string) string {
+	var sb strings.Builder
+	for _, e := range events {
+		sb.WriteString("data: " + e + "\n\n")
+	}
+	return sb.String()
+}
+
+func Test_parseStreamingMessageResponse_thinkingSignatureCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("chunked signature does not invoke stream callbacks", func(t *testing.T) {
+		t.Parallel()
+		sse := buildSSEStream([]string{
+			`{"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","content":[],"model":"claude-test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1. "}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 2."}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_part_1_"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_part_2"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}`,
+			`{"type":"message_stop"}`,
+		})
+		resp := createSSEResponse(sse)
+		defer resp.Body.Close()
+
+		var reasoningChunks, textChunks []string
+		payload := &messagePayload{
+			StreamingReasoningFunc: func(_ context.Context, r, _ []byte) error {
+				reasoningChunks = append(reasoningChunks, string(r))
+				return nil
+			},
+			StreamingFunc: func(_ context.Context, chunk []byte) error {
+				textChunks = append(textChunks, string(chunk))
+				return nil
+			},
+		}
+
+		result, err := parseStreamingMessageResponse(context.Background(), resp, payload)
+		require.NoError(t, err)
+		require.Len(t, result.Content, 2)
+		thinking, ok := result.Content[0].(*ThinkingContent)
+		require.True(t, ok)
+		assert.Equal(t, "Step 1. Step 2.", thinking.Thinking)
+		assert.Equal(t, "sig_part_1_sig_part_2", thinking.Signature)
+		assert.Equal(t, []string{"Step 1. ", "Step 2."}, reasoningChunks)
+		assert.Equal(t, []string{"Done."}, textChunks)
+	})
+
+	t.Run("omitted thinking text keeps signature", func(t *testing.T) {
+		t.Parallel()
+		sse := buildSSEStream([]string{
+			`{"type":"message_start","message":{"id":"m2","type":"message","role":"assistant","content":[],"model":"claude-fable-5","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"omitted_sig_abc"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Answer"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}`,
+			`{"type":"message_stop"}`,
+		})
+		resp := createSSEResponse(sse)
+		defer resp.Body.Close()
+
+		var reasoningCalls int
+		result, err := parseStreamingMessageResponse(context.Background(), resp, &messagePayload{
+			StreamingReasoningFunc: func(_ context.Context, _, _ []byte) error {
+				reasoningCalls++
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Content, 2)
+		thinking, ok := result.Content[0].(*ThinkingContent)
+		require.True(t, ok)
+		assert.Empty(t, thinking.Thinking)
+		assert.Equal(t, "omitted_sig_abc", thinking.Signature)
+		assert.Zero(t, reasoningCalls)
+	})
+
+	t.Run("multiple thinking and redacted blocks keep distinct signatures", func(t *testing.T) {
+		t.Parallel()
+		sse := buildSSEStream([]string{
+			`{"type":"message_start","message":{"id":"m3","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":8,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"First thought"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_first"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"encrypted_mid"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"Second thought"}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig_second"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":15}}`,
+			`{"type":"message_stop"}`,
+		})
+		resp := createSSEResponse(sse)
+		defer resp.Body.Close()
+
+		result, err := parseStreamingMessageResponse(context.Background(), resp, &messagePayload{})
+		require.NoError(t, err)
+		require.Len(t, result.Content, 3)
+
+		t0, ok := result.Content[0].(*ThinkingContent)
+		require.True(t, ok)
+		assert.Equal(t, "First thought", t0.Thinking)
+		assert.Equal(t, "sig_first", t0.Signature)
+
+		r1, ok := result.Content[1].(*RedactedThinkingContent)
+		require.True(t, ok)
+		assert.Equal(t, "encrypted_mid", r1.Data)
+
+		t2, ok := result.Content[2].(*ThinkingContent)
+		require.True(t, ok)
+		assert.Equal(t, "Second thought", t2.Thinking)
+		assert.Equal(t, "sig_second", t2.Signature)
+	})
+
+	t.Run("empty signature delta is accepted", func(t *testing.T) {
+		t.Parallel()
+		sse := buildSSEStream([]string{
+			`{"type":"message_start","message":{"id":"m4","type":"message","role":"assistant","content":[],"model":"claude-test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_stop"}`,
+		})
+		resp := createSSEResponse(sse)
+		defer resp.Body.Close()
+
+		result, err := parseStreamingMessageResponse(context.Background(), resp, &messagePayload{})
+		require.NoError(t, err)
+		require.Len(t, result.Content, 1)
+		thinking, ok := result.Content[0].(*ThinkingContent)
+		require.True(t, ok)
+		assert.Empty(t, thinking.Signature)
+	})
+}
+
+func Test_parseStreamingMessageResponse_signatureDeltaErrors(t *testing.T) {
+	assertProducerFrameCurrent(t)
+
+	msgStart := `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"claude-test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`
+	tests := []struct {
+		name        string
+		events      []string
+		wantErr     error
+		wantContain string
+	}{
+		{
+			name: "missing signature field",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta"}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantErr: ErrInvalidDeltaSignatureField,
+		},
+		{
+			name: "non-string signature field",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":123}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantErr: ErrInvalidDeltaSignatureField,
+		},
+		{
+			name: "signature delta on text block",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantContain: "failed to cast to ThinkingContent at index 0",
+		},
+		{
+			name: "signature delta on redacted thinking block",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"opaque"}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantContain: "failed to cast to ThinkingContent at index 0",
+		},
+		{
+			name: "out of range index",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig"}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantErr: ErrContentIndexOutOfRange,
+		},
+		{
+			name: "negative index",
+			events: []string{
+				msgStart,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+				`{"type":"content_block_delta","index":-1,"delta":{"type":"signature_delta","signature":"sig"}}`,
+				`{"type":"message_stop"}`,
+			},
+			wantErr: ErrContentIndexOutOfRange,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := createSSEResponse(buildSSEStream(tt.events))
+			defer resp.Body.Close()
+
+			_, err := parseStreamingMessageResponse(context.Background(), resp, &messagePayload{})
+			require.Error(t, err)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+			}
+			if tt.wantContain != "" {
+				assert.ErrorContains(t, err, tt.wantContain)
+			}
+			waitForProducerExit(t)
+		})
+	}
+}
+
+func BenchmarkParseStreamingMessageResponseThinkingSignature(b *testing.B) {
+	sse := buildSSEStream([]string{
+		`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Need the weather in Paris."}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3h"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Paris\"}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}`,
+		`{"type":"message_stop"}`,
+	})
+	payload := &messagePayload{}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(sse))}
+		res, err := parseStreamingMessageResponse(ctx, resp, payload)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(res.Content) != 2 {
+			b.Fatalf("unexpected content length: %d", len(res.Content))
+		}
+	}
+}

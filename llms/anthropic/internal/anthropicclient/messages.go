@@ -450,7 +450,9 @@ func handleContentBlockStartEvent(event map[string]interface{}, response Message
 			})
 		case "thinking":
 			response.Content = append(response.Content, &ThinkingContent{
-				Type: eventType,
+				Type:      eventType,
+				Thinking:  getString(contentBlock, "thinking"),
+				Signature: getString(contentBlock, "signature"),
 			})
 		case "redacted_thinking":
 			response.Content = append(response.Content, &RedactedThinkingContent{
@@ -481,7 +483,7 @@ func handleContentBlockDeltaEvent(ctx context.Context, event map[string]interfac
 		return response, ErrInvalidDeltaTypeField
 	}
 
-	if len(response.Content) <= index {
+	if index < 0 || len(response.Content) <= index {
 		return response, ErrContentIndexOutOfRange
 	}
 
@@ -585,7 +587,7 @@ func handleContentBlockStop(event map[string]interface{}, response MessageRespon
 	}
 
 	index := int(indexValue)
-	if len(response.Content) <= index {
+	if index < 0 || len(response.Content) <= index {
 		return response, ErrContentIndexOutOfRange
 	}
 	if toolUseContent, ok := response.Content[index].(*ToolUseContent); ok {
