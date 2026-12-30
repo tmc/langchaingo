@@ -468,8 +468,9 @@ type StreamedChatResponsePayload struct {
 	// An optional field that will only be present when you set stream_options: {"include_usage": true} in your request.
 	// When present, it contains a null value except for the last chunk which contains the token usage statistics
 	// for the entire request.
-	Usage *Usage `json:"usage,omitempty"`
-	Error error  `json:"-"` // use for error handling only
+	Usage    *Usage    `json:"usage,omitempty"`
+	APIError *apiError `json:"error,omitempty"`
+	Error    error     `json:"-"` // local stream read error
 }
 
 // FunctionDefinition is a definition of a function that can be called by the model.
@@ -659,6 +660,12 @@ func combineStreamingChatResponse(
 	for streamResponse := range responseChan {
 		if streamResponse.Error != nil {
 			return nil, streamResponse.Error
+		}
+		if apiErr := streamResponse.APIError; apiErr != nil {
+			if apiErr.Message == "" {
+				return nil, errors.New("API returned an error in streaming response")
+			}
+			return nil, fmt.Errorf("API returned an error in streaming response: %s", apiErr.Message)
 		}
 
 		if streamResponse.Usage != nil {

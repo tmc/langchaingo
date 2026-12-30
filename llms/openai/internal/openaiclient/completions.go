@@ -42,11 +42,13 @@ type CompletionResponse struct {
 	} `json:"usage,omitempty"`
 }
 
+type apiError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+}
+
 type errorMessage struct {
-	Error struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+	Error apiError `json:"error"`
 }
 
 func (c *Client) setCompletionDefaults(payload *CompletionRequest) {
