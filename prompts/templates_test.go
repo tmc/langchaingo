@@ -283,6 +283,23 @@ func TestRenderTemplateFS(t *testing.T) {
 		}
 	})
 
+	t.Run("GoTemplateInSubdirectory", func(t *testing.T) {
+		t.Parallel()
+
+		const name = "templates/support/reply.gotmpl"
+		fsys := fstest.MapFS{
+			"reply.gotmpl": {Data: []byte("wrong template")},
+			name:           {Data: []byte("Hello {{ .name | upper }}!")},
+		}
+		result, err := RenderTemplateFS(fsys, name, TemplateFormatGoTemplate, map[string]any{"name": "Bob"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result != "Hello BOB!" {
+			t.Errorf("unexpected result: %q", result)
+		}
+	})
+
 	t.Run("FStringWithMapFS", func(t *testing.T) {
 		t.Parallel()
 
