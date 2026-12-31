@@ -584,16 +584,26 @@ func parseStreamingChatResponse(ctx context.Context, r *http.Response, payload *
 	scanner := bufio.NewScanner(r.Body)
 	responseChan := make(chan StreamedChatResponsePayload)
 
-	// Create a context that can be cancelled to stop the goroutine
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	defer cancelReader()
+	consumerDone := make(chan struct{})
+	defer close(consumerDone)
 
 	go func() {
 		defer close(responseChan)
+		// Cancellation is a stream error. Only stop reporting errors when the
+		// consumer has already returned, e.g. after a callback failed.
+		reportError := func(err error) {
+			select {
+			case <-consumerDone:
+			case responseChan <- StreamedChatResponsePayload{Error: err}:
+			}
+		}
 		for scanner.Scan() {
 			// Check if context is cancelled
 			select {
 			case <-readerCtx.Done():
+				reportError(readerCtx.Err())
 				return
 			default:
 			}
@@ -632,17 +642,13 @@ func parseStreamingChatResponse(ctx context.Context, r *http.Response, payload *
 			// Non-blocking send with context check
 			select {
 			case <-readerCtx.Done():
+				reportError(readerCtx.Err())
 				return
 			case responseChan <- streamPayload:
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			select {
-			case <-readerCtx.Done():
-				return
-			case responseChan <- StreamedChatResponsePayload{Error: fmt.Errorf("error reading streaming response: %w", err)}:
-			}
-			return
+			reportError(fmt.Errorf("error reading streaming response: %w", err))
 		}
 	}()
 	// Combine response
