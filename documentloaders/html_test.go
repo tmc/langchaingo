@@ -2,8 +2,11 @@ package documentloaders
 
 import (
 	"context"
+	"io"
 	"os"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,4 +51,29 @@ func TestHTMLLoader(t *testing.T) {
 
 	expectedMetadata := map[string]any{}
 	assert.Equal(t, expectedMetadata, docs[0].Metadata)
+}
+
+func TestHTMLLoaderPreservesVisibleText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, html, want string
+	}{
+		{"entities", "<p>Tom &amp; Jerry: 1 &lt; 2</p>", "Tom & Jerry: 1 < 2"},
+		{"literal markup", "<pre>&lt;em&gt;literal&lt;/em&gt;</pre>", "<em>literal</em>"},
+		{"literal custom tag", "<pre>&lt;widget&gt;literal&lt;/widget&gt;</pre>", "<widget>literal</widget>"},
+		{"plain text", "<p>plain <b>text</b></p>", "plain text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs, err := NewHTML(strings.NewReader(tc.html)).Load(context.Background())
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			assert.Equal(t, tc.want, docs[0].PageContent)
+		})
+	}
+}
+
+func TestHTMLLoaderReaderError(t *testing.T) {
+	t.Parallel()
+	_, err := NewHTML(iotest.ErrReader(io.ErrUnexpectedEOF)).Load(context.Background())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
