@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -118,6 +119,49 @@ func TestParseStreamingChatResponse_ProviderError(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantError)
 			require.Nil(t, resp)
 			require.Equal(t, tc.wantStreamed, streamed.String())
+		})
+	}
+}
+
+type cancelOnRead struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelOnRead) Read(p []byte) (int, error) {
+	r.cancel()
+	return r.Reader.Read(p)
+}
+
+func TestParseStreamingChatResponse_CanceledMidStream(t *testing.T) {
+	t.Parallel()
+
+	const first = `data: {"choices":[{"delta":{"content":"partial"}}]}` + "\n\n"
+	for _, tc := range []struct {
+		name string
+		tail io.Reader
+	}{
+		{"interrupted body", iotest.ErrReader(context.Canceled)},
+		{"buffered data", bytes.NewBufferString(`data: {"choices":[{"delta":{"content":"ignored"}}]}` + "\n\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			// Cancel on the next read, after the first event has reached the consumer.
+			body := io.MultiReader(bytes.NewBufferString(first), cancelOnRead{tc.tail, cancel})
+			r := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}
+			var streamed bytes.Buffer
+			req := &ChatRequest{StreamingFunc: func(_ context.Context, chunk []byte) error {
+				_, err := streamed.Write(chunk)
+				return err
+			}}
+
+			resp, err := parseStreamingChatResponse(ctx, r, req)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, resp)
+			require.Equal(t, "partial", streamed.String())
 		})
 	}
 }
