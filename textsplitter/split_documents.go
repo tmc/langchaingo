@@ -120,14 +120,7 @@ func maybePrintWarning(total, chunkSize int) {
 	}
 }
 
-// Keep popping if:
-//   - the chunk is larger than the chunk overlap
-//   - or if there are any chunks and the length is long
+// Any retained split needs a separator before the next one, even if it is empty.
 func shouldPop(chunkOverlap, chunkSize, total, splitLen, separatorLen, currentDocLen int) bool {
-	docsNeededToAddSep := 2
-	if currentDocLen < docsNeededToAddSep {
-		separatorLen = 0
-	}
-
-	return currentDocLen > 0 && (total > chunkOverlap || (total+splitLen+separatorLen > chunkSize && total > 0))
+	return currentDocLen > 0 && (total > chunkOverlap || total+separatorLen+splitLen > chunkSize)
 }
