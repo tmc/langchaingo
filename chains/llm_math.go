@@ -45,7 +45,7 @@ func (c LLMMathChain) Call(ctx context.Context, values map[string]any, options .
 	if err != nil {
 		return nil, err
 	}
-	output["answer"], err = c.processLLMResult(output["text"].(string))
+	output["answer"], err = c.processLLMResult(output[c.LLMChain.OutputKey].(string))
 	return output, err
 }
 
