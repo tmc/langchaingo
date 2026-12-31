@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/pkoukk/tiktoken-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/internal/httprr"
@@ -107,4 +108,51 @@ func TestTokenBufferMemoryWithPreLoadedHistory(t *testing.T) {
 	require.NoError(t, err)
 	expected := map[string]any{"history": "Human: bar\nAI: foo"}
 	assert.Equal(t, expected, result)
+}
+
+type byteCountingModel struct{ llms.Model }
+
+func (byteCountingModel) CountTokens(text string) int { return len(text) }
+
+func TestTokenBufferPrunesWithModelCounter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	// The complete turn fits the fallback estimate but exceeds 12 bytes.
+	m := NewConversationTokenBuffer(byteCountingModel{}, 12)
+	require.NoError(t, m.SaveContext(ctx, map[string]any{"input": "hello"}, map[string]any{"output": "ok"}))
+
+	messages, err := m.ChatHistory.Messages(ctx)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, "ok", messages[0].GetContent())
+}
+
+func TestTokenBufferWithoutModelCounter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := NewConversationTokenBuffer(nil, 12)
+	require.NoError(t, m.SaveContext(ctx, map[string]any{"input": "hello"}, map[string]any{"output": "ok"}))
+
+	messages, err := m.ChatHistory.Messages(ctx)
+	require.NoError(t, err)
+	assert.Len(t, messages, 2)
+}
+
+func TestTokenBufferPrunesWithOpenAIModel(t *testing.T) {
+	t.Parallel()
+	const model = "gpt-4"
+	if _, err := tiktoken.EncodingForModel(model); err != nil {
+		t.Skipf("tokenizer unavailable: %v", err)
+	}
+	llm, err := openai.New(openai.WithModel(model), openai.WithToken("unused"))
+	require.NoError(t, err)
+	ctx := t.Context()
+	// The emoji each take multiple tokens but only one rune in the fallback.
+	m := NewConversationTokenBuffer(llm, 10)
+	require.NoError(t, m.SaveContext(ctx, map[string]any{"input": "🍎🍎🍎🍎🍎"}, map[string]any{"output": "ok"}))
+
+	messages, err := m.ChatHistory.Messages(ctx)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, "ok", messages[0].GetContent())
 }

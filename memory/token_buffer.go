@@ -17,7 +17,8 @@ type ConversationTokenBuffer struct {
 // Statically assert that ConversationTokenBuffer implement the memory interface.
 var _ schema.Memory = &ConversationTokenBuffer{}
 
-// NewConversationTokenBuffer is a function for crating a new token buffer memory.
+// NewConversationTokenBuffer uses the model's CountTokens(string) int method
+// when available, otherwise it estimates the token count with llms.CountTokens.
 func NewConversationTokenBuffer(
 	llm llms.Model,
 	maxTokenLimit int,
@@ -105,5 +106,8 @@ func (tb *ConversationTokenBuffer) getNumTokensFromMessages(ctx context.Context)
 		return 0, err
 	}
 
+	if counter, ok := tb.LLM.(interface{ CountTokens(string) int }); ok {
+		return counter.CountTokens(bufferString), nil
+	}
 	return llms.CountTokens("", bufferString), nil
 }
