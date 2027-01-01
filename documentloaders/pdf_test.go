@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -163,6 +164,45 @@ func pdfWithObjects(objs []string, trailer string) []byte {
 	}
 	fmt.Fprintf(&b, "trailer\n<</Size %d%s>>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, trailer, xref)
 	return b.Bytes()
+}
+
+func TestPDFPageLocalFonts(t *testing.T) {
+	t.Parallel()
+
+	// Both pages use /F1 to show "Café", each in its own encoding.
+	textStream := func(encoded string) string {
+		content := fmt.Sprintf("BT /F1 12 Tf 20 100 Td <%x> Tj ET", encoded)
+		return fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(content), content)
+	}
+	data := pdfWithObjects([]string{
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 200 200]>>",
+		"<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+		"<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 6 0 R>>>>/Contents 8 0 R>>",
+		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/MacRomanEncoding>>",
+		textStream("Caf\xe9"),
+		textStream("Caf\x8e"),
+	}, "/Root 1 0 R")
+
+	t.Run("Load", func(t *testing.T) {
+		docs, err := NewPDF(bytes.NewReader(data), int64(len(data))).Load(t.Context())
+		require.NoError(t, err)
+		require.Len(t, docs, 2)
+		for i, doc := range docs {
+			assert.Equalf(t, "Café", doc.PageContent, "page %d", i+1)
+		}
+	})
+
+	t.Run("GetPlainText", func(t *testing.T) {
+		r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+		require.NoError(t, err)
+		text, err := r.GetPlainText()
+		require.NoError(t, err)
+		content, err := io.ReadAll(text)
+		require.NoError(t, err)
+		assert.Equal(t, "CaféCafé", string(content))
+	})
 }
 
 func TestPDFLoadMalformed(t *testing.T) {
