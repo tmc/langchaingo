@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/embeddings"
 	"github.com/tmc/langchaingo/schema"
 	"github.com/tmc/langchaingo/vectorstores"
 )
@@ -741,6 +742,40 @@ func TestEdgeCases(t *testing.T) { //nolint:funlen // comprehensive test
 		}
 		_, err = store.AddDocuments(context.Background(), docs)
 		assert.NoError(t, err)
+	})
+
+	t.Run("AddDocuments keeps new lines in content", func(t *testing.T) {
+		var req upsertBody
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			err := json.NewDecoder(r.Body).Decode(&req)
+			assert.NoError(t, err)
+
+			w.WriteHeader(http.StatusOK)
+			err = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+			assert.NoError(t, err)
+		}))
+		defer server.Close()
+
+		client := embeddings.EmbedderClientFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+			return make([][]float32, len(texts)), nil
+		})
+		embedder, err := embeddings.NewEmbedder(client)
+		require.NoError(t, err)
+
+		serverURL, _ := url.Parse(server.URL)
+		store, err := New(
+			WithURL(*serverURL),
+			WithCollectionName("test"),
+			WithEmbedder(embedder),
+		)
+		require.NoError(t, err)
+
+		_, err = store.AddDocuments(context.Background(), []schema.Document{
+			{PageContent: "line one\nline two"},
+		})
+		require.NoError(t, err)
+		require.Len(t, req.Batch.Payloads, 1)
+		assert.Equal(t, "line one\nline two", req.Batch.Payloads[0]["content"])
 	})
 
 	t.Run("SimilaritySearch with custom content key", func(t *testing.T) {
