@@ -99,8 +99,6 @@ func (p PDF) load(ctx context.Context, limits pdfLimits) (_ []schema.Document, e
 
 	docs := []schema.Document{}
 
-	// fonts to be used when getting plain text from pages
-	fonts := make(map[string]*pdf.Font)
 	textBytes := 0
 	for i := 1; i < numPages+1; i++ {
 		if err := ctx.Err(); err != nil {
@@ -112,15 +110,8 @@ func (p PDF) load(ctx context.Context, limits pdfLimits) (_ []schema.Document, e
 		if p.V.IsNull() {
 			return nil, fmt.Errorf("malformed PDF: page %d of %d not found", i, numPages)
 		}
-		// add fonts to map
-		for _, name := range p.Fonts() {
-			// only add the font if we don't already have it
-			if _, ok := fonts[name]; !ok {
-				f := p.Font(name)
-				fonts[name] = &f
-			}
-		}
-		text, err := p.GetPlainTextLimit(fonts, limits.textBytes-textBytes)
+		// Resolve font names against this page's resources.
+		text, err := p.GetPlainTextLimit(nil, limits.textBytes-textBytes)
 		if errors.Is(err, pdf.ErrTextLimit) {
 			return nil, fmt.Errorf("PDF text longer than %d bytes", limits.textBytes)
 		}
