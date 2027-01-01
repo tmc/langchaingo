@@ -72,16 +72,19 @@ func (ei *EmbedderImpl) EmbedDocuments(ctx context.Context, texts []string) ([][
 	return BatchedEmbed(ctx, ei.client, texts, ei.BatchSize)
 }
 
+// MaybeRemoveNewLines replaces new lines in texts with spaces if removeNewLines
+// is true. The given slice is not modified.
 func MaybeRemoveNewLines(texts []string, removeNewLines bool) []string {
 	if !removeNewLines {
 		return texts
 	}
 
-	for i := 0; i < len(texts); i++ {
-		texts[i] = strings.ReplaceAll(texts[i], "\n", " ")
+	stripped := make([]string, len(texts))
+	for i, text := range texts {
+		stripped[i] = strings.ReplaceAll(text, "\n", " ")
 	}
 
-	return texts
+	return stripped
 }
 
 // BatchTexts splits strings by the length batchSize.
